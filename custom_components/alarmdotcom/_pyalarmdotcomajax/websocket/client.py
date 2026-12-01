@@ -370,7 +370,13 @@ class WebSocketClient:
             self._event_history.append(msg.data)
 
     def _emit_device_activity(self, payload: object) -> bool:
-        """Decode confirmed scene and video events from either ADC field casing."""
+        """
+        Publish device events as DEVICE_ACTIVITY, from either ADC field casing.
+
+        Returns True only for scene and camera analytics events, which need no further processing. Every other
+        device event (a doorbell button press, for example) is published as well, but still returns False so the
+        normal resource-update path handles it exactly as before.
+        """
         if not isinstance(payload, dict):
             return False
         fields = {str(key).replace("_", "").lower(): value for key, value in payload.items()}
@@ -378,12 +384,11 @@ class WebSocketClient:
             event_type = int(fields.get("eventtype", -1))
         except (TypeError, ValueError):
             return False
-        if event_type not in (163, 71, 210):
-            return False
         unit = fields.get("unitid")
         device = fields.get("deviceid")
-        if unit is None or device is None:
+        if event_type < 0 or unit is None or device is None:
             return False
+        consumed = event_type in (163, 71, 210)
         resource_id = str(device) if "-" in str(device) else f"{unit}-{device}"
         try:
             value = float(fields["eventvalue"]) if fields.get("eventvalue") is not None else None
@@ -397,7 +402,7 @@ class WebSocketClient:
                 extra=str(fields.get("qstringforextradata") or ""),
             )
         )
-        return True
+        return consumed
 
     async def _event_processor(self) -> NoReturn:
         """Process incoming events."""

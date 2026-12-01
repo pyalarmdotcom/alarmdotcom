@@ -117,4 +117,9 @@ CONF_CAMERA_MFA_COOKIE = "mfa_cookie"
 # Central Scene key attributes follow Z-Wave JS naming. Scene 1 is the up/on
 # paddle and scene 2 the down/off paddle on supported switches.
 EVENT_SCENE = "alarmdotcom_scene"
+# Doorbell cameras expose an event entity that fires "ring" on a button press.
+# 136 was captured from an ADC-VDB750 (firmware 02113). It is not part of the
+# library's ResourceEventType enum, which is why presses were previously dropped.
+DOORBELL_EVENT_RING = "ring"
+DOORBELL_PRESS_EVENT_TYPES = frozenset({136})
 SCENE_ACTIONS = ("KeyPressed", "KeyReleased", "KeyHeldDown", "KeyPressed2x", "KeyPressed3x", "KeyPressed4x", "KeyPressed5x")
