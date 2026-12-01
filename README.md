@@ -65,7 +65,7 @@ Support depends on the device, service plan, provider, and permissions of the Al
 | Sensor | Read state; bypass/unbypass when supported | Yes | Low battery, malfunction, bypass and battery data when supplied | Updates depend on events and state data supplied by Alarm.com. |
 | Thermostat | Heat, Cool, Auto heat/cool, Fan | Yes | When supplied | Supported modes vary. Fan-only uses the maximum duration provided by Alarm.com. |
 | Water Valve | Open, Close | When supplied | When supplied | Moen Flo state reporting has a known issue; see below. |
-| Camera / Doorbell | WebRTC live view, snapshot when available | Camera and detection data when supplied | Model-dependent | Live video uses the bundled `custom:alarm-webrtc-card`. SkyBell has limitations. |
+| Camera / Doorbell | WebRTC live view, snapshot when available | Camera and detection data when supplied; doorbell button presses as an `event` entity | Model-dependent | Live video uses the bundled `custom:alarm-webrtc-card`. SkyBell has limitations. Doorbell presses are mapped for the ADC-VDB750; see Doorbell press events. |
 | Z-Wave Central Scene | Paddle/button event entities and automation triggers | Events | Not applicable | Only when Alarm.com sends supported scene events for a discovered light/switch. These are not Alarm.com scene activation entities. |
 
 ### Supported Sensor Types
@@ -258,6 +258,19 @@ For SkyBell doorbells such as the ADC-VDB105, check live video in the Alarm.com 
 
 A camera can still appear in the device list and report motion events when live video is unavailable. An `Empty stream info returned` warning means Alarm.com did not supply usable stream information for that request. The warning is throttled per camera.
 
+### Doorbell press events
+
+Cameras that Alarm.com flags as doorbells get an `event` entity named **Doorbell** (device class `doorbell`) on the camera's device. It fires the `ring` event type each time the button is pressed, so automations can trigger on it:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.front_door_doorbell
+    not_from: unavailable
+```
+
+Presses arrive over the Alarm.com WebSocket as device event type `136`, confirmed on the ADC-VDB750 (firmware 02113). Other doorbell models may report a different code. If your doorbell's entity never fires, enable debug logging for `custom_components.alarmdotcom.event`, press the button once, and report the logged `unmapped event type` with your model.
+
 ### Camera transport and kiosk recovery
 
 The default camera transport is `endToEnd`. Janus-only cameras continue to use Janus. If a camera never starts with endToEnd, open **Settings → Devices & Services → Alarm.com → Configure**, continue to **Polling & Refresh Intervals**, and select **Preferred camera transport → Janus proxy**. The preference applies to this Alarm.com entry; a camera uses the other transport if the preferred one is not advertised. Changing the option reloads the integration.
@@ -426,7 +439,7 @@ These reports remain open as of November 17, 2026. Links below point to the main
 | Continuous camera kiosks | Multi-camera continuous playback/reloads have caused instability. The current code restores endToEnd as default, offers Janus selection, and caps retries. Long-running recovery still needs confirmation on affected hardware. | [#177](https://github.com/ibasebcast/ha-alarmdotcom/issues/177) |
 | WebSocket interruptions | Irregular disconnects/retries can occur even while HTTPS polling and commands work. Full-state polling is a fallback; it does not make all sensor updates immediate. | [#176](https://github.com/ibasebcast/ha-alarmdotcom/issues/176) |
 | Login notifications | Frequent official Alarm.com login notifications during camera use remain under investigation. Session synchronization fixes do not establish that notification frequency is resolved. | [#175](https://github.com/ibasebcast/ha-alarmdotcom/issues/175) |
-| Doorbell press / capture | Motion detections and snapshots depend on camera/account events. A dedicated doorbell-press trigger or automatic recording/capture is not guaranteed. | [#110](https://github.com/ibasebcast/ha-alarmdotcom/issues/110) |
+| Doorbell press / capture | Button presses are confirmed for the ADC-VDB750 only; other doorbell models may use a different event code. Automatic recording/capture is not provided. | [#110](https://github.com/ibasebcast/ha-alarmdotcom/issues/110) |
 | Missing lights or thermostats | Check the exact integration login's device permissions, particularly Lights/Thermostats, before reinstalling. Activity permission is also needed for history features. | [Permissions](#permissions-for-a-dedicated-alarmcom-login) |
 | Sensor timing and battery | Alarm.com may suppress, combine, or delay events, and may omit battery percentages. Diagnostic entities reflect supplied data, not independent measurements. | [Subsensors](#subsensors) |
 
