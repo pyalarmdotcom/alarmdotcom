@@ -555,6 +555,10 @@ class BaseController(ABC, Generic[AdcResourceT]):
         if ((existing_adc_resource := self.get(resource.id)) is not None) and (
             existing_adc_resource.attributes == new_adc_resource.attributes
         ):
+            # Retain a fresh API snapshot even if its parsed values are unchanged.
+            # A pending contact pulse uses raw-resource identity to avoid overriding
+            # a newer authoritative snapshot. Do not emit redundant state events.
+            self._resources[resource.id] = new_adc_resource
             return resource.id
 
         try:

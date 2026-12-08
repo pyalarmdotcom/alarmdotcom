@@ -8,6 +8,12 @@
 
 ---
 
+## 2026.12.8b0 (beta)
+
+- Forward-port the previously tested #157 experimental sign-in and arming branch to stable 2026.12.7, preserving schema 5 and all stable fixes.
+- Preserve fresh equal-state snapshots so obsolete contact pulses cannot overwrite them (upstream #577).
+- See [beta release notes](release-notes/2026.12.8b0.md) for testing instructions and remaining investigations.
+
 ## 2026.12.7 (stable)
 
 - Preserve camera detection entities during failed discovery ([upstream #578](https://github.com/pyalarmdotcom/alarmdotcom/issues/578)).
@@ -59,6 +65,18 @@ See [release notes](release-notes/2026.11.15.md).
 
 See [release notes](release-notes/2026.11.14.md).
 
+## 2026.11.13b2 (beta)
+
+Explain declined panel commands, retry a declined forced arm without Force Bypass, and give the identity lookup a 90-second overall budget for #157. See [test instructions](release-notes/2026.11.13b2.md).
+
+## 2026.11.13b1 (beta)
+
+Match the original Alarm.com sign-in requests for #157. See [test instructions](release-notes/2026.11.13b1.md).
+
+## 2026.11.13b0 (beta)
+
+Bring the #157 sign-in and panel-command test branch up to stable 2026.11.12. See [test instructions](release-notes/2026.11.13b0.md).
+
 ## 2026.11.12 (stable)
 
 - Identify WebSocket token-fetch, handshake, and event-stream failures in debug logs, with elapsed time and exception type (#176).
@@ -109,6 +127,22 @@ Show the failing sign-in step in the default Home Assistant setup warning (#157)
 - Require administrator access for temporary schedule writes and redact camera network details and raw events from diagnostics.
 
 See [release notes](release-notes/2026.11.04.md).
+
+## 2026.11.04b3 (beta)
+
+Send only enabled arming options and explain 422 command rejections for #157. See [test instructions](release-notes/2026.11.04b3.md).
+
+## 2026.11.04b2 (beta)
+
+Allow time for slow connections when the entry loads and reconnects, and log where it stalls, for #157. See [test instructions](release-notes/2026.11.04b2.md).
+
+## 2026.11.04b1 (beta)
+
+Give slow sign-in paths more time, read identity and profile one at a time, and log per-step sign-in durations for #157. See [test instructions](release-notes/2026.11.04b1.md).
+
+## 2026.11.04b0 (beta)
+
+Test Home Assistant HTTP transport, login preload retries, and safe setup diagnostics for #157. See [test instructions](release-notes/2026.11.04b0.md).
 
 ## 2026.11.01
 
