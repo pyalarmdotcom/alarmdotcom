@@ -4,33 +4,61 @@ on:
   push:
     tags:
       - "v*"
+  workflow_run:
+    workflows: ["tests"]
+    types: [completed]
+    branches: [master, main]
 
 permissions:
   contents: write
 
 jobs:
   github-release:
+    # A normal branch push or a fork PR cannot publish a release.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+       startsWith(github.event.workflow_run.head_commit.message, 'release: publish v'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: Validate release metadata
         id: metadata
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_COMMIT_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
         run: |
           python - <<'PY'
           import ast
           import json
           import os
           import re
+          import subprocess
           from pathlib import Path
 
           root = Path("custom_components/alarmdotcom")
           version = json.loads((root / "manifest.json").read_text())["version"]
           if not re.fullmatch(r"\d{4}\.\d{1,2}\.\d{1,2}(\.\d+|b\d+)?", version):
               raise SystemExit("Invalid release version")
-          if os.environ["RELEASE_TAG"] != f"v{version}":
+          tag = f"v{version}"
+          if os.environ["RELEASE_EVENT"] == "workflow_run":
+              message = os.environ["RELEASE_COMMIT_MESSAGE"].splitlines()
+              if not message or message[0] != f"release: publish {tag}":
+                  raise SystemExit("Explicit release commit must match the manifest")
+              result = subprocess.run(
+                  ["git", "ls-remote", "--exit-code", "--tags", "origin", f"refs/tags/{tag}"],
+                  check=False, capture_output=True,
+              )
+              if result.returncode != 2:
+                  raise SystemExit("Release tag already exists or tag lookup failed")
+          elif os.environ["RELEASE_TAG"] != tag:
               raise SystemExit("Release tag and manifest must match")
           assignments = ast.parse((root / "_pyalarmdotcomajax/_version.py").read_text()).body
           bundled = next(ast.literal_eval(item.value) for item in assignments
@@ -43,15 +71,22 @@ jobs:
               raise SystemExit("Version-specific release notes are required")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"version={version}\n")
+              output.write(f"tag={tag}\n")
               output.write(f"prerelease={'true' if 'b' in version else 'false'}\n")
           PY
+      - name: Camera card regression tests
+        run: node --test tests/test_webrtc_card.cjs
       - name: Package integration
         run: |
           cd custom_components
           zip -r ../alarmdotcom.zip alarmdotcom -x '*__pycache__*' '*.pyc'
+      - name: Verify package
+        run: unzip -tq alarmdotcom.zip
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.metadata.outputs.tag }}
+          target_commitish: ${{ github.event.workflow_run.head_sha || github.sha }}
           name: Alarm.com ${{ steps.metadata.outputs.version }}
           prerelease: ${{ steps.metadata.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.metadata.outputs.prerelease == 'false' }}
