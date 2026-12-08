@@ -1,0 +1,97 @@
+name: Publish validated opt-in beta
+
+on:
+  push:
+    branches: [beta/issue-157-sign-in]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: startsWith(github.event.head_commit.message, 'beta: publish v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install regression dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip install beautifulsoup4 mashumaro phonenumbers pyhumps typer click rich
+      - name: Python regression tests
+        run: python -m pytest tests/ -q
+      - name: Camera card regression tests
+        run: node --test tests/test_webrtc_card.cjs
+      - uses: pre-commit/action@v3.0.1
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate immutable prerelease metadata
+        id: metadata
+        env:
+          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import ast
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          root = Path("custom_components/alarmdotcom")
+          version = json.loads((root / "manifest.json").read_text())["version"]
+          if not re.fullmatch(r"\d{4}\.\d{1,2}\.\d{1,2}b\d+", version):
+              raise SystemExit("Only beta versions may be published here")
+          tag = f"v{version}"
+          if os.environ["RELEASE_MESSAGE"].splitlines()[0] != f"beta: publish {tag}":
+              raise SystemExit("Explicit publication marker must match the manifest")
+          bundled = next(
+              ast.literal_eval(node.value)
+              for node in ast.parse((root / "_pyalarmdotcomajax/_version.py").read_text()).body
+              if isinstance(node, ast.Assign)
+              and any(isinstance(target, ast.Name) and target.id == "__version__"
+                      for target in node.targets)
+          )
+          if bundled != version or not Path(f"release-notes/{version}.md").is_file():
+              raise SystemExit("Manifest, library and release notes must agree")
+          result = subprocess.run(
+              ["git", "ls-remote", "--exit-code", "--tags", "origin", f"refs/tags/{tag}"],
+              check=False, capture_output=True,
+          )
+          if result.returncode != 2:
+              raise SystemExit("Release tag already exists or lookup failed")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"version={version}\n")
+              output.write(f"tag={tag}\n")
+          PY
+      - name: Package integration
+        run: |
+          cd custom_components
+          zip -rq ../alarmdotcom.zip alarmdotcom -x '*__pycache__*' '*.pyc'
+      - name: Verify package
+        run: |
+          unzip -tq alarmdotcom.zip
+          unzip -Z -1 alarmdotcom.zip | grep -qx 'alarmdotcom/manifest.json'
+      - name: Publish beta only
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.metadata.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Alarm.com ${{ steps.metadata.outputs.version }} beta
+          prerelease: true
+          make_latest: false
+          body_path: release-notes/${{ steps.metadata.outputs.version }}.md
+          files: alarmdotcom.zip
