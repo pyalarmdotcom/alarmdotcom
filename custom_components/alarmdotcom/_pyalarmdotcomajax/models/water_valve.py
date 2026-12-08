@@ -14,8 +14,8 @@ class WaterValveState(Enum):
     """Enum of water valve states."""
 
     UNKNOWN = 0
-    OPEN = 1
-    CLOSED = 2
+    CLOSED = 1
+    OPEN = 2
 
 
 @dataclass(kw_only=True)

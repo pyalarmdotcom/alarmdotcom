@@ -52,8 +52,8 @@ async def test_advertised_valve_loads_without_catalog_included_data():
                       return_value=[bridge.water_valves]):
         await bridge.fetch_full_state()
         bridge.get.assert_awaited_once_with(ResourceType.WATER_VALVE, VALVE_ID)
-        assert bridge.water_valves[VALVE_ID].attributes.state == WaterValveState.CLOSED
-        assert is_closed_fn(bridge.water_valves, VALVE_ID) is True
+        assert bridge.water_valves[VALVE_ID].attributes.state == WaterValveState.OPEN
+        assert is_closed_fn(bridge.water_valves, VALVE_ID) is False
         # The periodic safety-net also fetches the direct endpoint after setup.
         await bridge.refresh_all_resources()
         assert bridge.get.await_count == 2
@@ -64,7 +64,7 @@ async def test_first_websocket_connection_rechecks_stale_valve_state():
     bridge = bridge_with_advertised_valves([VALVE_ID])
     valve = bridge.water_valves
     await valve.initialize(target_device_ids=[VALVE_ID])
-    assert is_closed_fn(valve, VALVE_ID) is True
+    assert is_closed_fn(valve, VALVE_ID) is False
 
     fresh_resource = Resource.from_dict({
         "id": VALVE_ID,
@@ -81,7 +81,7 @@ async def test_first_websocket_connection_rechecks_stale_valve_state():
 
     assert bridge.get.await_count == 2
     bridge.get.assert_awaited_with(ResourceType.WATER_VALVE, VALVE_ID)
-    assert is_closed_fn(valve, VALVE_ID) is False
+    assert is_closed_fn(valve, VALVE_ID) is True
 
 
 async def test_account_without_valves_never_requests_valve_endpoint():
@@ -96,7 +96,7 @@ async def test_account_without_valves_never_requests_valve_endpoint():
     assert bridge.water_valves.items == []
 
 
-@pytest.mark.parametrize(("state", "expected"), [(0, None), (1, False), (2, True)])
+@pytest.mark.parametrize(("state", "expected"), [(0, None), (1, True), (2, False)])
 def test_valve_state_respects_known_and_unknown_values(state, expected):
     """Unknown must not be displayed as open; explicit reported states remain usable."""
     controller = MagicMock()
