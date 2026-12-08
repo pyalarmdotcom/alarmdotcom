@@ -21,6 +21,8 @@ async def cleanup_orphaned_entities_and_devices(
     current_entity_ids: set[str],
     current_unique_ids: set[str],
     platform: str,
+    *,
+    preserve_unique_id_suffixes: tuple[str, ...] = (),
 ) -> None:
     """
     Remove orphaned entities and devices for a given platform.
@@ -31,6 +33,7 @@ async def cleanup_orphaned_entities_and_devices(
         current_entity_ids: Set of entity_ids currently provided by the integration
         current_unique_ids: Set of unique_ids currently provided by the integration
         platform: The Home Assistant platform (e.g., "light", "lock", "cover", etc.)
+        preserve_unique_id_suffixes: Entity types whose discovery was incomplete.
 
     """
     entity_registry = async_get_entity_registry(hass)
@@ -41,6 +44,10 @@ async def cleanup_orphaned_entities_and_devices(
     # solely by entity_id — we must not delete them just because unique_id is absent.
     for entry in list(entity_registry.entities.values()):
         if entry.config_entry_id != config_entry.entry_id or entry.domain != platform:
+            continue
+
+        # An incomplete inventory is not evidence that these entities were deleted.
+        if entry.unique_id and entry.unique_id.endswith(preserve_unique_id_suffixes):
             continue
 
         matched_by_entity_id = entry.entity_id in current_entity_ids
