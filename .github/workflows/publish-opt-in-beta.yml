@@ -13,7 +13,8 @@ concurrency:
 
 jobs:
   validate:
-    if: startsWith(github.event.head_commit.message, 'beta: publish v')
+    if: >-
+      startsWith(github.event.head_commit.message, 'beta: publish v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
