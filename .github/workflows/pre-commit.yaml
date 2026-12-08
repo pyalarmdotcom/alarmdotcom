@@ -4,11 +4,11 @@ on:
   push:
     branches:
       - master
-      - beta/2026-modernization
+      - main
   pull_request:
     branches:
       - master
-      - beta/2026-modernization
+      - main
 
 permissions:
   contents: read

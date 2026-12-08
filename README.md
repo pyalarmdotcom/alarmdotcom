@@ -1,11 +1,11 @@
 > [!IMPORTANT]
-> **Maintenance has resumed. Stable release: [`2026.11.17`](https://github.com/pyalarmdotcom/alarmdotcom/releases/tag/v2026.11.17).**
+> **Maintenance has resumed. See [latest stable release](https://github.com/pyalarmdotcom/alarmdotcom/releases/latest).**
 >
-> This update brings the maintained v4-derived implementation back to the original repository. Install the latest stable update through HACS/Marketplace, or download it from [Releases](https://github.com/pyalarmdotcom/alarmdotcom/releases). See the [release notes](release-notes/2026.11.17.md) and [known issues](#known-issues-and-limitations) before upgrading.
+> This update brings the maintained v4-derived implementation back to the original repository. Install the latest stable update through HACS/Marketplace, or download it from [Releases](https://github.com/pyalarmdotcom/alarmdotcom/releases). See the [release notes](release-notes/) and [known issues](#known-issues-and-limitations) before upgrading.
 >
 > **Back up Home Assistant first and keep your existing Alarm.com configuration entry.** Community reports confirm upgrades from the original v4 beta, including operation on Home Assistant 2026.11.2. Direct v3 upgrades have not been verified on a live installation. Check your device/entity IDs, dashboards, and automations after upgrading.
 >
-> Existing users of [ibasebcast/ha-alarmdotcom](https://github.com/ibasebcast/ha-alarmdotcom) can keep their current update channel. Both distributions use the `alarmdotcom` directory; install only one at a time.
+> Existing users of [ibasebcast/ha-alarmdotcom](https://github.com/ibasebcast/ha-alarmdotcom) can keep their current update channel. Both channels share integration code, release notes and version numbers; see [distribution maintenance](docs/maintenance/distribution-parity.md). Both distributions use the `alarmdotcom` directory; install only one at a time.
 
 <hr>
 <p align="center"><img src="https://user-images.githubusercontent.com/466460/175781161-dd70c5b4-d45a-4cdb-bf57-d4fd7fbedb0b.png" width="125"></p>
@@ -441,6 +441,8 @@ Remove passwords, verification codes, session cookies, authentication headers, t
 ## Maintainership, Credits, and History
 
 Thanks to **Elhad Bar-Shai ([@elahd](https://github.com/elahd))**, **Justin Wong ([@uvjustin](https://github.com/uvjustin))**, and all original contributors for the foundation of this project. Current maintenance and modernization are led by [@ibasebcast](https://github.com/ibasebcast), building on the original v4 work and the maintained distribution developed since March 2026.
+
+We also credit **[kjjohnsen](https://github.com/kjjohnsen)** for the earlier [Alarm.com WebRTC camera integration and card](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration). Its card was [first committed on February 14, 2026](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration/commit/ceea6e9880310a1e41fd0700f2ea507fc1c0997e), before [this project's initial camera-card commit on March 20, 2026](https://github.com/ibasebcast/ha-alarmdotcom/commit/a1bba5484d4b65e6857b3cf0e09e05dce7406948). The original copyright and MIT license notice are retained in both card sources.
 
 The original repository history, screenshots, contributor credits, and license notices remain preserved. See [CHANGELOG.md](CHANGELOG.md) for the full maintained development history and [release-notes/](release-notes/) for individual release notes. Older unqualified issue numbers there refer to the maintained repository unless stated otherwise.
 

@@ -6,12 +6,12 @@ name: Build validation (no release)
 on:
   push:
     branches:
-      - beta/2026-modernization
       - master
+      - main
   pull_request:
     branches:
       - master
-      - beta/2026-modernization
+      - main
 
 permissions:
   contents: read
