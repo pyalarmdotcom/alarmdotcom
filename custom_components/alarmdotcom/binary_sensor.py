@@ -84,14 +84,26 @@ async def async_setup_entry(
         )
 
     camera_ids = {camera.id for camera in hub.api.cameras}
+    camera_names: dict[str, str] = {}
+    camera_discovery_complete = False
     if (session := config_entry.runtime_data.camera_session) is not None:
         try:
-            camera_ids.update(str(camera["id"]) for camera in await session.get_camera_list())
-        except Exception:
-            # Video account permissions must never prevent security sensors loading.
-            log.debug("Camera analytics discovery unavailable; security sensors continue.")
+            cameras = await session.get_camera_list()
+            camera_names = {
+                str(camera["id"]): str(camera.get("description") or camera["id"])
+                for camera in cameras
+            }
+            camera_ids.update(camera_names)
+            camera_discovery_complete = True
+        except Exception as err:
+            # A transient discovery error must not delete existing detection entities.
+            # Do not log the exception text, which may contain account data.
+            log.warning(
+                "Camera analytics discovery unavailable (%s); existing detection entities will be preserved.",
+                type(err).__name__,
+            )
     entities.extend(
-        CameraDetectionSensor(hub, resource_id, classification)
+        CameraDetectionSensor(hub, resource_id, classification, camera_name=camera_names.get(resource_id))
         for resource_id in sorted(camera_ids)
         for classification in ("person", "vehicle", "animal", "package")
     )
@@ -104,7 +116,12 @@ async def async_setup_entry(
     current_entity_ids = {entity.entity_id for entity in entities}
     current_unique_ids = {uid for uid in (entity.unique_id for entity in entities) if uid is not None}
     await cleanup_orphaned_entities_and_devices(
-        hass, config_entry, current_entity_ids, current_unique_ids, "binary_sensor"
+        hass, config_entry, current_entity_ids, current_unique_ids, "binary_sensor",
+        preserve_unique_id_suffixes=(
+            () if camera_discovery_complete else (
+                "_person_detected", "_vehicle_detected", "_animal_detected", "_package_detected",
+            )
+        ),
     )
 
 #

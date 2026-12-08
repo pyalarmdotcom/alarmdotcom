@@ -76,7 +76,9 @@ class CameraDetectionSensor(BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.MOTION
     _attr_is_on = False
 
-    def __init__(self, hub: AlarmHub, resource_id: str, classification: str) -> None:
+    def __init__(
+        self, hub: AlarmHub, resource_id: str, classification: str, *, camera_name: str | None = None
+    ) -> None:
         """Attach to the existing camera device without changing its entity ID."""
         self._hub = hub
         self._resource_id = resource_id
@@ -84,7 +86,7 @@ class CameraDetectionSensor(BinarySensorEntity):
         self._cancel_clear: CALLBACK_TYPE | None = None
         self._attr_unique_id = f"{resource_id}_{classification}_detected"
         self._attr_name = f"{classification.title()} detected"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, f"camera_{resource_id}")})
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, f"camera_{resource_id}")}, name=camera_name)
 
     @property
     def available(self) -> bool:

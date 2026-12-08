@@ -23,9 +23,11 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.alarmdotcom.camera_detection import CameraDetectionSensor
 from custom_components.alarmdotcom.const import DOMAIN
 from custom_components.alarmdotcom.entity import AdcEntity, available_fn
 from custom_components.alarmdotcom.hub import AlarmHub
+from custom_components.alarmdotcom.util import cleanup_orphaned_entities_and_devices
 
 GONE = "112674692-128"
 
@@ -165,3 +167,32 @@ async def test_removing_an_entity_already_removed_with_its_device_is_harmless(
     await AdcEntity.remove(entity)  # type: ignore[arg-type]
 
     assert registry.async_get(entity_entry.entity_id) is None
+
+
+async def test_incomplete_camera_discovery_preserves_detection_entities(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Only prune detection sensors after a successful camera inventory."""
+    registry = er.async_get(hass)
+    detection = registry.async_get_or_create(
+        "binary_sensor", DOMAIN, "123-1_person_detected", config_entry=entry
+    )
+    obsolete = registry.async_get_or_create(
+        "binary_sensor", DOMAIN, "123-2_trouble", config_entry=entry
+    )
+    await cleanup_orphaned_entities_and_devices(
+        hass, entry, set(), set(), "binary_sensor",
+        preserve_unique_id_suffixes=("_person_detected",),
+    )
+    assert registry.async_get(detection.entity_id) is not None
+    assert registry.async_get(obsolete.entity_id) is None
+
+    await cleanup_orphaned_entities_and_devices(hass, entry, set(), set(), "binary_sensor")
+    assert registry.async_get(detection.entity_id) is None
+
+
+def test_detection_sensor_registers_camera_name() -> None:
+    """Register the same device name even if the binary sensor platform starts first."""
+    entity = CameraDetectionSensor(MagicMock(), "123-1", "person", camera_name="Backyard")
+    assert entity.device_info["name"] == "Backyard"
+    assert entity.unique_id == "123-1_person_detected"
