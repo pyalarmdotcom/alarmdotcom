@@ -1,7 +1,7 @@
 """Compare two checked-out Alarm.com release candidates before publication."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 
 def inventory(root: Path) -> dict[str, bytes]:
