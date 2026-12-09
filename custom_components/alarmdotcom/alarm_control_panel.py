@@ -122,6 +122,7 @@ def extra_state_attributes(hub: AlarmHub, partition_id: str) -> Mapping[str, Any
 
     return {
         "uncleared_issues": resource.attributes.needs_clear_issues_prompt,
+        "state_conflict": resource.attributes.state_conflict,
     }
 
 
@@ -131,7 +132,7 @@ def state_fn(hub: AlarmHub, partition_id: str) -> AlarmControlPanelState | None:
 
     resource = hub.api.partitions[partition_id]
 
-    if resource.attributes.is_malfunctioning:
+    if resource.attributes.is_malfunctioning or resource.attributes.state_conflict:
         return None
 
     # Mapping of PartitionState to AlarmControlPanelState
@@ -310,6 +311,13 @@ class AdcAlarmControlPanelEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], A
 
         if isinstance(message, pyadc.ResourceEventMessage):
             self._attr_alarm_state = self.entity_description.state_fn(self.hub, self.resource_id)
+
+    @property
+    def extra_state_attributes(self) -> Mapping[str, Any]:
+        """Expose the current panel conflict flag to automations and diagnostics."""
+        if self.controller.get(self.resource_id) is None:
+            return {}
+        return extra_state_attributes(self.hub, self.resource_id)
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Send disarm command."""

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from enum import Enum
+from time import monotonic
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -179,6 +180,10 @@ class AlarmCameraSession:
         self._login_lock = asyncio.Lock()
         self._login_generation = 0
         self._replacement_session: AlarmCameraSession | None = None
+        # Concurrent platform setup shares one successful camera inventory.
+        self._camera_list_lock = asyncio.Lock()
+        self._camera_list_cache: list[dict] | None = None
+        self._camera_list_cached_at = 0.0
 
     @property
     def session_generation(self) -> int:
@@ -513,21 +518,43 @@ class AlarmCameraSession:
         return AuthResult.MFA_REQUIRED
 
     async def get_camera_list(self) -> list[dict]:
-        """Return list of camera summary dicts."""
-        resp = await self.get(f"{API_URL_BASE}video/devices/cameras")
-        body = await resp.json()
-        data = body.get("data", [])
+        """Share a short-lived, validated camera inventory across platforms."""
+        async with self._camera_list_lock:
+            # Cache only successful results, including a genuinely empty list.
+            if self._camera_list_cache is not None and monotonic() - self._camera_list_cached_at < 30:
+                return [dict(camera) for camera in self._camera_list_cache]
+            generation = self.session_generation
+            try:
+                cameras = await self._fetch_camera_list()
+            except aiohttp.ClientResponseError as err:
+                if err.status not in (401, 403):
+                    raise
+                await self.ensure_login(generation)
+                cameras = await self._fetch_camera_list()
+            self._camera_list_cache = cameras
+            self._camera_list_cached_at = monotonic()
+            return [dict(camera) for camera in cameras]
 
+    async def _fetch_camera_list(self) -> list[dict]:
+        """Read the complete inventory; malformed responses are not empty inventories."""
+        resp = await self.get(f"{API_URL_BASE}video/devices/cameras")
+        try:
+            body = await resp.json()
+        finally:
+            resp.release()
+        if not isinstance(body, dict) or "data" not in body:
+            raise ValueError("Invalid camera inventory response")
+        data = body["data"]
         if isinstance(data, dict):
             data = [data]
-
+        if not isinstance(data, list):
+            raise TypeError("Invalid camera inventory data")
         cameras: list[dict] = []
         for cam in data:
-            attrs = cam.get("attributes", {})
-            summary = {"id": cam.get("id")}
-            summary.update(attrs)
-            cameras.append(summary)
-
+            if not isinstance(cam, dict) or not cam.get("id") or not isinstance(cam.get("attributes"), dict):
+                raise ValueError("Incomplete camera inventory item")
+            # The JSON:API resource ID is authoritative.
+            cameras.append({**cam["attributes"], "id": str(cam["id"])})
         return cameras
 
     async def get_snapshot_url(self, camera_id: str) -> str | None:

@@ -362,7 +362,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
                 # Still present on the account, so it must not be unregistered below.
                 discovered_resource_ids.add(resource.id)
                 continue
-            if await self._register_or_update_resource(resource) is not None:
+            prepared_resource = self._prepare_refresh_resource(resource, fetch_started)
+            if await self._register_or_update_resource(prepared_resource) is not None:
                 discovered_resource_ids.update({resource.id})
 
         # Unregister devices that failed to be instantiated or (in the case of multi-device endpoints) appeared in
@@ -407,6 +408,10 @@ class BaseController(ABC, Generic[AdcResourceT]):
             resource_id,
         )
         return True
+
+    def _prepare_refresh_resource(self, resource: Resource, fetch_started: float | None) -> Resource:
+        """Allow a controller to qualify a newly fetched snapshot before publishing it."""
+        return resource
 
     def _keep_local_state(self, resource: Resource) -> bool:
         """

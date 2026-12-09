@@ -378,7 +378,8 @@ class WebSocketClient:
             event_type = int(fields.get("eventtype", -1))
         except (TypeError, ValueError):
             return False
-        if event_type not in (163, 71, 210):
+        # Doorbell press 136 is confirmed on ADC-VDB750. Do not publish unrelated events.
+        if event_type not in (163, 71, 210, 136):
             return False
         unit = fields.get("unitid")
         device = fields.get("deviceid")

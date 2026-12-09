@@ -51,32 +51,11 @@ async def async_setup_entry(
         return
 
     try:
-        login_generation = camera_session.session_generation
         cameras = await camera_session.get_camera_list()
-    except aiohttp.ClientResponseError as err:
-        if err.status in (401, 403):
-            _LOGGER.warning("Camera list fetch unauthorized, attempting re-login.")
-            try:
-                await camera_session.ensure_login(login_generation)
-                cameras = await camera_session.get_camera_list()
-            except Exception as retry_err:
-                # A failed retry must not propagate: this is a separate platform from
-                # alarm_control_panel/sensor/etc, and accounts with no cameras configured
-                # (or with a persistent camera-specific auth issue) should still get their
-                # other entities. Previously an unhandled exception here could take down
-                # camera setup - and, per reports, leave the rest of the integration's
-                # entities unavailable too.
-                _LOGGER.error(
-                    "Camera list fetch failed after re-login attempt: %s. "
-                    "Skipping camera setup; other entities are unaffected.",
-                    retry_err,
-                )
-                return
-        else:
-            _LOGGER.error("Camera list fetch failed (%s), skipping.", err.status)
-            return
     except Exception as err:
-        _LOGGER.error("Camera list fetch failed: %s, skipping.", err)
+        # Discovery and the bounded authentication retry are shared with the
+        # detection and event platforms. Never log server response contents.
+        _LOGGER.warning("Camera list fetch failed (%s); skipping camera setup.", type(err).__name__)
         return
 
     if not cameras:

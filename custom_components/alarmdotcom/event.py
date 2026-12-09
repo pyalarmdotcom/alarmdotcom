@@ -1,14 +1,16 @@
-"""Z-Wave Central Scene entities for Alarm.com lights and switches."""
+"""Z-Wave Central Scene and video doorbell event entities."""
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBrokerTopic
-from homeassistant.components.event import EventEntity
+from homeassistant.components.event import EventDeviceClass, EventEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, EVENT_SCENE, SCENE_ACTIONS
@@ -16,6 +18,10 @@ from .entity import device_info_fn
 
 if TYPE_CHECKING:
     from .hub import AlarmHub
+
+
+_LOGGER = logging.getLogger(__name__)
+DOORBELL_PRESS_EVENT = 136
 
 
 def decode_scene(value: float | None) -> tuple[int, str] | None:
@@ -51,6 +57,21 @@ async def async_setup_entry(
             })
 
     entry.async_on_unload(hub.api.events.subscribe(EventBrokerTopic.DEVICE_ACTIVITY, publish_scene))
+
+    # Share the camera inventory and authentication retry with the camera and
+    # detection platforms. Video permissions must not break scene entities.
+    if (session := getattr(entry.runtime_data, "camera_session", None)) is None:
+        return
+    try:
+        cameras = await session.get_camera_list()
+    except Exception as err:
+        _LOGGER.warning("Doorbell discovery unavailable (%s); scene entities are unaffected.", type(err).__name__)
+        return
+    async_add_entities(
+        AdcDoorbellEvent(hub, str(camera["id"]), str(camera.get("description") or "Doorbell"))
+        for camera in cameras
+        if camera.get("id") and camera.get("isDoorbellCamera") is True
+    )
 
 
 class AdcSceneEvent(EventEntity):
@@ -90,4 +111,43 @@ class AdcSceneEvent(EventEntity):
         decoded = decode_scene(message.value)
         if decoded is not None and decoded[0] == self._scene:
             self._trigger_event(decoded[1])
+            self.async_write_ha_state()
+
+
+class AdcDoorbellEvent(EventEntity):
+    """Timestamped button press from a discovered Alarm.com video doorbell."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = EventDeviceClass.DOORBELL
+    _attr_name = "Doorbell"
+
+    def __init__(self, hub: AlarmHub, resource_id: str, camera_name: str) -> None:
+        """Attach the event to the existing named camera device."""
+        self._hub = hub
+        self._resource_id = resource_id
+        self._attr_event_types = ["ring"]
+        self._attr_unique_id = f"{resource_id}_doorbell"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"camera_{resource_id}")},
+            name=camera_name,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Reflect the hub's ability to receive live events."""
+        return self._hub.available
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe only to this doorbell's device events."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._hub.api.events.subscribe(
+            EventBrokerTopic.DEVICE_ACTIVITY, self._handle_activity, ids=self._resource_id,
+        ))
+
+    @callback
+    def _handle_activity(self, message: Any) -> None:
+        """Publish a ring only for the confirmed press event."""
+        if isinstance(message, DeviceActivityMessage) and message.event_type == DOORBELL_PRESS_EVENT:
+            self._trigger_event("ring")
             self.async_write_ha_state()

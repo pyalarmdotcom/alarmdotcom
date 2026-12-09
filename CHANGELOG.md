@@ -8,6 +8,15 @@
 
 ---
 
+## 2026.12.9b0 (beta)
+
+- Qualify conflicting recent partition event/REST states and request a recheck (#576, #585).
+- Map sensor states explicitly and warn about failed refreshes (#577).
+- Share validated camera inventory and authentication retry (#578).
+- Add scoped doorbell press events, based on @joey12725's PR #575.
+- Use the dedicated glass-break class when supported, based on @catellie's PR #551.
+- See [beta release notes](release-notes/2026.12.9b0.md) for testing and limitations.
+
 ## 2026.12.8b0 (beta)
 
 - Forward-port the previously tested #157 experimental sign-in and arming branch to stable 2026.12.7, preserving schema 5 and all stable fixes.

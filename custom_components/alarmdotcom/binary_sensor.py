@@ -167,13 +167,13 @@ def supported_fn(hub: AlarmHub, resource_id: str) -> bool:
     return resource.attributes.device_type not in SENSOR_SUBTYPE_BLACKLIST
 
 @callback
-def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
+def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool | None:
     """Return the state of the binary sensor."""
 
     resource = hub.api.sensors.get(sensor_id) or hub.api.water_sensors.get(sensor_id)
 
-    if resource is None or resource.attributes.state == pyadc.sensor.SensorState.UNKNOWN:
-        return False
+    if resource is None:
+        return None
 
     # Glass-break detectors may retain a stale activated state after restoration.
     # The explicit normal status reported by the panel takes precedence.
@@ -183,7 +183,14 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
     ) and resource.attributes.open_closed_status == 3:
         return False
 
-    return (resource.attributes.state.value % 2) == 0
+    # OPENED_CLOSED describes a transition, not a confirmed final state.
+    # Unknown or ambiguous REST values must not masquerade as a closed door.
+    state = pyadc.sensor.SensorState
+    if resource.attributes.state in (state.OPEN, state.ACTIVE, state.WET, state.LOW, state.ISSUE):
+        return True
+    if resource.attributes.state in (state.CLOSED, state.IDLE, state.DRY, state.FULL, state.OK):
+        return False
+    return None
 
 @callback
 def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | None:
@@ -226,8 +233,8 @@ def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | 
         pyadc.sensor.SensorSubtype.SMOKE_DETECTOR: BinarySensorDeviceClass.SMOKE,
         pyadc.sensor.SensorSubtype.CO_DETECTOR: BinarySensorDeviceClass.CO,
         pyadc.sensor.SensorSubtype.PANIC_BUTTON: BinarySensorDeviceClass.SAFETY,
-        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR: BinarySensorDeviceClass.VIBRATION,
-        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR: BinarySensorDeviceClass.VIBRATION,
+        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR: getattr(BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION),
+        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR: getattr(BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION),
         pyadc.sensor.SensorSubtype.MOTION_SENSOR: BinarySensorDeviceClass.MOTION,
         pyadc.sensor.SensorSubtype.PANEL_MOTION_SENSOR: BinarySensorDeviceClass.MOTION,
         pyadc.sensor.SensorSubtype.FIXED_PANIC: BinarySensorDeviceClass.SAFETY,
@@ -276,7 +283,7 @@ class AdcBinarySensorEntityDescription(
 ):
     """Base Alarm.com binary sensor entity description."""
 
-    is_on_fn: Callable[[AlarmHub, str], bool]
+    is_on_fn: Callable[[AlarmHub, str], bool | None]
     """Return whether the binary sensor is on."""
     device_class_fn: Callable[[AlarmHub, str], BinarySensorDeviceClass | None]
     """Return the device class for the binary sensor."""
