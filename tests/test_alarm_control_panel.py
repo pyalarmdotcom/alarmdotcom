@@ -79,3 +79,14 @@ async def test_missing_code_is_rejected_when_one_is_configured() -> None:
         await control_fn(hub, controller, "partition-1", ARM_AWAY, {})
 
     controller.arm_away.assert_not_awaited()
+
+
+async def test_disabled_legacy_options_are_not_sent():
+    """Checkbox keys with a false value must stay disabled."""
+    hub = _make_hub(None)
+    hub.config_entry.options = {"arm_away_options": {"force_bypass": False, "silent_arming": True}}
+    controller = _make_controller()
+    await control_fn(hub, controller, "panel", ARM_AWAY, {})
+    controller.arm_away.assert_awaited_once_with(
+        "panel", force_bypass=False, no_entry_delay=False, silent_arming=True,
+    )

@@ -454,3 +454,24 @@ async def test_sign_in_read_does_not_retry_auth_rejection(monkeypatch: pytest.Mo
         _LOGIN_IN_PROGRESS.reset(token)
 
     request.assert_awaited_once()
+
+
+@pytest.mark.parametrize("first_timeout", [False, True])
+async def test_telus_identity_read_preserves_provider_url_and_headers(*, first_timeout: bool) -> None:
+    """TELUS sign-in must never send its account identity read to Alarm.com."""
+    bridge = AlarmBridge("user", "pw", telus=True)
+    answer = MagicMock()
+    request = AsyncMock(side_effect=[TimeoutError(), answer] if first_timeout else [answer])
+    token = _LOGIN_IN_PROGRESS.set(True)
+    try:
+        with patch.object(bridge, "request", request):
+            assert await bridge.get("identities/", None) is answer
+    finally:
+        _LOGIN_IN_PROGRESS.reset(token)
+
+    assert request.await_count == (2 if first_timeout else 1)
+    for call in request.await_args_list:
+        assert call.kwargs["url"] == "https://smarthome-security.telus.com/web/api/identities/"
+        assert "headers" not in call.kwargs
+        assert "use_default_headers" not in call.kwargs
+        assert "use_mfa_cookie" not in call.kwargs

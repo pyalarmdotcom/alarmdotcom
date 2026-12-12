@@ -338,3 +338,18 @@ async def test_identical_refresh_supersedes_pending_contact_pulse(monkeypatch: p
     assert sensors[SENSOR_ID].api_resource is fresh
     await asyncio.sleep(0.04)
     assert sensors[SENSOR_ID].attributes.state == SensorState.OPEN
+
+
+async def test_pending_reconcile_survives_failed_fetch():
+    """A second request must not disappear when the first read fails."""
+    bridge, refresh = _bridge_with_fake_catalog()
+
+    async def fetch():
+        if refresh.await_count == 1:
+            bridge.request_reconcile("newer event", delay_s=0)
+            raise TimeoutError
+
+    refresh.side_effect = fetch
+    bridge.request_reconcile("first event", delay_s=0)
+    await bridge._reconcile_task
+    assert refresh.await_count == 2

@@ -8,6 +8,13 @@
 
 ---
 
+## 2026.12.12
+
+- Keep TELUS identity reads on the selected provider. Thanks @Wheemer for ibasebcast/ha-alarmdotcom#216.
+- Reconcile missed contact and lock activity, preserve queued reads and strengthen panel conflict tracking.
+- Respect per-mode capabilities and disabled legacy settings for Night and Force Bypass.
+- [Release notes and limitations](release-notes/2026.12.12.md)
+
 ## 2026.12.11
 
 - Promote December sign-in, arming, panel-state, contact and shared camera discovery fixes.

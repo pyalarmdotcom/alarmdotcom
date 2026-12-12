@@ -735,7 +735,9 @@ class AlarmBridge:
             except Exception as err:
                 # Do not log response bodies or account identifiers.
                 log.warning("Alarm.com device reconciliation failed (%s); device data may be stale.", type(err).__name__)
-                return
+                # Preserve any new request queued during this failed fetch.
+                if not self._reconcile_requested:
+                    return
 
     async def start_event_monitoring(
         self, ws_status_callback: EventBrokerCallbackT | None = None
@@ -1421,14 +1423,18 @@ class AlarmBridge:
         url = self._generate_request_url(path, id)
         login_read = _LOGIN_IN_PROGRESS.get()
         identity_lookup = login_read and path == "identities/" and id is None
-        if identity_lookup:
+        # The legacy identity URL and header workaround belongs to Alarm.com.
+        # TELUS has its own authenticated session and must retain its provider
+        # URL and normal headers, including during session-repair logins.
+        upstream_identity_lookup = identity_lookup and not self.telus
+        if upstream_identity_lookup:
             url = _UPSTREAM_IDENTITY_URL
         retry_limit = 1 if login_read else REQUEST_RETRY_LIMIT
 
         retries = 0
         while True:
             request_options = kwargs
-            if identity_lookup and retries == 0:
+            if upstream_identity_lookup and retries == 0:
                 headers = {
                     "Accept": "application/vnd.api+json",
                     "User-Agent": "pyalarmdotcomajax/0.5.13",

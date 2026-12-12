@@ -31,6 +31,7 @@ class PartitionState(IntEnum):
 class ExtendedArmingOptionItems(IntEnum):
     """Partition arming options."""
 
+    UNKNOWN = -1
     BYPASS_SENSORS = 0
     NO_ENTRY_DELAY = 1
     SILENT_ARMING = 2
@@ -41,7 +42,7 @@ class ExtendedArmingOptionItems(IntEnum):
     @classmethod
     def _missing_(cls: type, value: object) -> "ExtendedArmingOptionItems":
         """Set default enum member if an unknown value is provided."""
-        return ExtendedArmingOptionItems.BYPASS_SENSORS
+        return ExtendedArmingOptionItems.UNKNOWN
 
 
 @dataclass
@@ -111,8 +112,10 @@ class PartitionAttributes(BaseManagedDeviceAttributes[PartitionState]):
     def supports_night_arming(self) -> bool:
         """Return whether night arming is supported."""
 
-        return ExtendedArmingOptionItems.NIGHT_ARMING in _flatten_options(
-            self.extended_arming_options.armed_night
+        # Night is an armStay extension. Providers can advertise it under either profile.
+        return any(
+            ExtendedArmingOptionItems.NIGHT_ARMING in _flatten_options(profile)
+            for profile in (self.extended_arming_options.armed_night, self.extended_arming_options.armed_stay)
         )
 
 

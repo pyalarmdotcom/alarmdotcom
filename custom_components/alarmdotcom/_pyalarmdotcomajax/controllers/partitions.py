@@ -105,7 +105,8 @@ class PartitionController(BaseController[Partition]):
         if isinstance(message, EventWSMessage) and message.subtype in self._event_state_map:
             state = self._event_state_map[message.subtype]
             # Duplicate same-state events do not indefinitely extend the window.
-            if adc_resource.attributes.state != state or adc_resource.attributes.state_conflict:
+            previous = self._recent_partition_events.get(adc_resource.id)
+            if previous is None or previous[0] != state or time.monotonic() - previous[1] >= PARTITION_EVENT_CONFLICT_WINDOW_S:
                 self._recent_partition_events[adc_resource.id] = (state, time.monotonic())
             adc_resource.api_resource.attributes["desired_state"] = state.value
             adc_resource.api_resource.attributes["state_conflict"] = False
@@ -330,9 +331,14 @@ class PartitionController(BaseController[Partition]):
 
         # Add extended arming options to body.
         # Check that each requested arming option is supported for the partition.
-        # Always permit force bypass. Not sure if this is right but it seems to work.
-
-        supported_options = getattr(self[id].attributes.extended_arming_options, state.name.lower()) or []
+        profiles = self[id].attributes.extended_arming_options
+        supported_options = getattr(profiles, state.name.lower()) or []
+        if state == PartitionState.ARMED_NIGHT and not any(
+            ExtendedArmingOptionItems.NIGHT_ARMING in (item if isinstance(item, list) else [item])
+            for item in supported_options
+        ):
+            # Use only the profile that actually advertises Night.
+            supported_options = profiles.armed_stay or []
         flattened_supported_options: list[ExtendedArmingOptionItems] = []
         for supported_option in supported_options:
             if isinstance(supported_option, list):
@@ -341,9 +347,10 @@ class PartitionController(BaseController[Partition]):
                 flattened_supported_options.append(supported_option)
 
         for option in extended_arming_options:
-            if option in flattened_supported_options or (
-                option == ExtendedArmingOptionItems.BYPASS_SENSORS and ARMING_EXTENSION_BODY_MAP.get(option)
-            ):
+            if option == ExtendedArmingOptionItems.BYPASS_SENSORS and option not in flattened_supported_options:
+                log.debug("Omitting Force Bypass because the panel does not advertise it for this mode.")
+                continue
+            if option in flattened_supported_options and option in ARMING_EXTENSION_BODY_MAP:
                 msg_body.update({ARMING_EXTENSION_BODY_MAP[option]: True})
             else:
                 raise UnsupportedOperation(f"Extended arming option {option} not supported for {state}.")

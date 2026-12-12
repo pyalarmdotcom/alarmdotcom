@@ -207,3 +207,26 @@ def test_panel_message_explains_the_rejection(reason: str | None, needs_clear: b
     partition = SimpleNamespace(attributes=SimpleNamespace(needs_clear_issues_prompt=needs_clear))
     controller = SimpleNamespace(get=lambda _id: partition)
     assert expected in _rejection_message("arm_stay", reason, controller, "123-1")
+
+
+async def test_unknown_provider_option_does_not_enable_bypass():
+    """An unknown provider capability is never evidence for Force Bypass."""
+    controller, _ = _partition_controller([ExtendedArmingOptionItems(999)])
+    with (
+        patch.object(PartitionController, "__getitem__", lambda self, _id: self.__dict__["_test_partition"]),
+        patch.object(controller, "_send_command", new_callable=AsyncMock) as send,
+    ):
+        await controller.arm_away("panel", force_bypass=True)
+    send.assert_awaited_once_with("panel", "armAway", {})
+
+
+async def test_night_extension_advertised_under_stay():
+    """Select Stay options when the provider exposes Night as a Stay extension."""
+    controller, _ = _partition_controller([ExtendedArmingOptionItems.NIGHT_ARMING, ExtendedArmingOptionItems.NO_ENTRY_DELAY])
+    controller.__dict__["_test_partition"].attributes.extended_arming_options.armed_night = None
+    with (
+        patch.object(PartitionController, "__getitem__", lambda self, _id: self.__dict__["_test_partition"]),
+        patch.object(controller, "_send_command", new_callable=AsyncMock) as send,
+    ):
+        await controller.arm_night("panel", no_entry_delay=True)
+    send.assert_awaited_once_with("panel", "armStay", {"nightArming": True, "noEntryDelay": True})

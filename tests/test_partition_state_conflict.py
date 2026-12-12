@@ -63,3 +63,31 @@ async def test_expired_event_and_alarm_reports_are_not_suppressed():
     assert controller._prepare_refresh_resource(raw, time.monotonic()) is raw
     assert "panel" not in controller._recent_partition_events
     controller.cancel_state_rechecks()
+
+
+async def test_first_same_state_event_protects_against_later_stale_snapshot():
+    """REST can show the correct state just before its matching event arrives."""
+    controller = partitions.PartitionController(MagicMock())
+    panel = partitions.Partition(snapshot(PartitionState.DISARMED))
+    controller._resources["panel"] = panel
+    event = MagicMock(spec=partitions.EventWSMessage)
+    event.subtype = partitions.ResourceEventType.Disarmed
+    await controller._handle_event(panel, event)
+    recorded = controller._recent_partition_events["panel"]
+    await controller._handle_event(panel, event)
+    assert controller._recent_partition_events["panel"] == recorded
+    stale = controller._prepare_refresh_resource(snapshot(PartitionState.ARMED_AWAY), time.monotonic())
+    assert stale.attributes["state_conflict"]
+    controller.cancel_state_rechecks()
+
+
+@pytest.mark.parametrize(("options", "expected"), [([[3]], True), ([1], False), ([], False)])
+def test_night_requires_explicit_capability(options, expected):
+    """No Entry Delay by itself must not create a Night command."""
+    panel = partitions.Partition(snapshot(PartitionState.DISARMED))
+    panel.attributes.extended_arming_options.armed_stay = [
+        [partitions.ExtendedArmingOptionItems(value) for value in group]
+        if isinstance(group, list) else partitions.ExtendedArmingOptionItems(group)
+        for group in options
+    ]
+    assert panel.attributes.supports_night_arming is expected

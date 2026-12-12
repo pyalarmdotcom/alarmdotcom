@@ -486,3 +486,17 @@ async def test_async_start_falls_back_to_default_interval(hass) -> None:
 
     scheduled_interval = mock_track.call_args.args[2]
     assert scheduled_interval == timedelta(seconds=15)
+
+
+async def test_history_requests_one_current_snapshot_for_missed_events(tracker):
+    """Do not replay old states or repeatedly refresh overlapping history."""
+    api = tracker.hub.api
+    api.sensors = [_make_lock(PATIO_DOOR_ID)]
+    stamp = datetime.now(UTC).isoformat()
+    api.get_activity_history.return_value = [
+        _make_event("OpenedClosed", PATIO_DOOR_ID, stamp, None),
+        _make_event("DoorUnlocked", FRONT_DOOR_ID, stamp, None),
+    ]
+    await tracker.async_poll()
+    await tracker.async_poll()
+    api.request_reconcile.assert_called_once_with("contact or lock activity history")

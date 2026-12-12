@@ -185,6 +185,13 @@ async def control_fn(
     config_options = hub.config_entry.options
     arm_code = config_options.get(CONF_ARM_CODE)
 
+    def enabled_options(mode: str) -> set[str]:
+        """Accept saved lists and legacy checkbox mappings without enabling false values."""
+        saved = config_options.get(mode)
+        if isinstance(saved, Mapping):
+            return {key for key, value in saved.items() if value is True}
+        return set(saved) if isinstance(saved, (tuple, list, set, frozenset)) else set()
+
     # HA core's _attr_code_format/_attr_code_arm_required (set in initiate_state()
     # from code_format_fn()) only validates that an entered code matches the
     # expected *format* (numeric vs text) before this function is ever called -
@@ -202,7 +209,7 @@ async def control_fn(
                 await controller.disarm(partition_id)
 
             elif command == ARM_AWAY:
-                cmd_options = config_options.get(CONF_ARM_AWAY, {})
+                cmd_options = enabled_options(CONF_ARM_AWAY)
                 await controller.arm_away(
                     partition_id,
                     force_bypass=CONF_FORCE_BYPASS in cmd_options,
@@ -211,7 +218,7 @@ async def control_fn(
                 )
 
             elif command == ARM_STAY:
-                cmd_options = config_options.get(CONF_ARM_HOME, {})
+                cmd_options = enabled_options(CONF_ARM_HOME)
                 await controller.arm_stay(
                     partition_id,
                     force_bypass=CONF_FORCE_BYPASS in cmd_options,
@@ -220,7 +227,7 @@ async def control_fn(
                 )
 
             elif command == ARM_NIGHT:
-                cmd_options = config_options.get(CONF_ARM_NIGHT, {})
+                cmd_options = enabled_options(CONF_ARM_NIGHT)
                 await controller.arm_night(
                     partition_id,
                     force_bypass=CONF_FORCE_BYPASS in cmd_options,
@@ -310,6 +317,7 @@ class AdcAlarmControlPanelEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], A
         """Update entity state."""
 
         if isinstance(message, pyadc.ResourceEventMessage):
+            self._attr_supported_features = self.entity_description.supported_features_fn(self.controller, self.resource_id)
             self._attr_alarm_state = self.entity_description.state_fn(self.hub, self.resource_id)
 
     @property

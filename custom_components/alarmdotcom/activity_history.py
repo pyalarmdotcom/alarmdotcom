@@ -154,6 +154,7 @@ class ActivityFeedTracker:
         """Initialize the tracker for one hub."""
 
         self.hub = hub
+        self._reconciled_activity: deque[tuple[str, str, str]] = deque(maxlen=256)
         self._last_poll_end: datetime = dt_util.utcnow() - INITIAL_LOOKBACK
         # resource_id -> LockUnlockRecord. unlocked_by is None both when
         # the unlock wasn't a keypad-code unlock at all and when
@@ -234,11 +235,24 @@ class ActivityFeedTracker:
         known_garage_door_ids = {door.id for door in self.hub.api.garage_doors}
         known_sensor_ids = {sensor.id for sensor in self.hub.api.sensors}
         changed = False
+        reconcile = False
         matched_unlock_count = 0
         feed_count = 0
 
         for event in events:
             event_type_name = event.attributes.event_type_name
+
+            # History can arrive late. Never replay a historical unlock or contact
+            # as current state. Request one fresh catalog for the entire poll.
+            device_id = event.attributes.global_device_id
+            if (
+                (device_id in known_lock_ids and event_type_name in {"DoorLocked", "DoorUnlocked"})
+                or (device_id in known_sensor_ids and event_type_name in CONTACT_SENSOR_EVENT_TYPES)
+            ):
+                key = (device_id, event_type_name, event.attributes.event_date)
+                if key not in self._reconciled_activity:
+                    self._reconciled_activity.append(key)
+                    reconcile = True
 
             is_curated = event_type_name in ACTIVITY_FEED_EVENT_TYPES
             is_curated_garage_event = (
@@ -306,6 +320,8 @@ class ActivityFeedTracker:
             poll_end.isoformat(),
         )
 
+        if reconcile:
+            self.hub.api.request_reconcile("contact or lock activity history")
         if changed or feed_count:
             self._notify_listeners()
 
