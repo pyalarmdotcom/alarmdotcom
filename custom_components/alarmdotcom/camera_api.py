@@ -147,16 +147,16 @@ def _build_headers(
 class AlarmCameraSession:
     """Manages an authenticated Alarm.com HTTP session for camera/WebRTC access."""
 
-    def __init__(  # noqa: PLR0917
+    def __init__(
         self,
         username: str,
         password: str | None = None,
+        *,
         cookie_jar: aiohttp.CookieJar | None = None,
         session: aiohttp.ClientSession | None = None,
         ajax_key: str | None = None,
         mfa_cookie: str | None = None,
         identity_id: str | None = None,
-        *,
         _owns_session: bool = True,
         telus: bool = False,
     ) -> None:
