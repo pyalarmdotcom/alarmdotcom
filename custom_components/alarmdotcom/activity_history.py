@@ -154,6 +154,7 @@ class ActivityFeedTracker:
         """Initialize the tracker for one hub."""
 
         self.hub = hub
+        self._mechanical_events: deque[tuple[str, str]] = deque(maxlen=128)
         self._reconciled_activity: deque[tuple[str, str, str]] = deque(maxlen=256)
         self._last_poll_end: datetime = dt_util.utcnow() - INITIAL_LOOKBACK
         # resource_id -> LockUnlockRecord. unlocked_by is None both when
@@ -254,6 +255,20 @@ class ActivityFeedTracker:
                     self._reconciled_activity.append(key)
                     reconcile = True
 
+            # An activity record cannot establish the current physical lock state.
+            # Require a known lock and the specific observed provider message.
+            if device_id in known_lock_ids and (
+                event_type_name == "LockMechanicalIssue"
+                or (event.attributes.description or "").strip().casefold() == "unable to lock/unlock (mechanical issue)"
+            ):
+                failure = (device_id, event.attributes.event_date)
+                if failure not in self._mechanical_events:
+                    self._mechanical_events.append(failure)
+                    self._fire_activity_event(event, event_name="LockMechanicalIssue")
+                    reconcile = True
+                    feed_count += 1
+                continue
+
             is_curated = event_type_name in ACTIVITY_FEED_EVENT_TYPES
             is_curated_garage_event = (
                 event_type_name in GARAGE_DOOR_EVENT_TYPES
@@ -325,7 +340,7 @@ class ActivityFeedTracker:
         if changed or feed_count:
             self._notify_listeners()
 
-    def _fire_activity_event(self, event: pyadc.HistoryEvent, *, feed: bool = True) -> None:
+    def _fire_activity_event(self, event: pyadc.HistoryEvent, *, feed: bool = True, event_name: str | None = None) -> None:
         """
         Fire an event on Home Assistant's event bus.
 
@@ -337,7 +352,7 @@ class ActivityFeedTracker:
         attrs = event.attributes
         entry: RecentActivityEntry = {
             "description": attrs.description,
-            "event_type_name": attrs.event_type_name,
+            "event_type_name": event_name or attrs.event_type_name,
             "device_description": attrs.device_description,
             "event_date": attrs.event_date,
         }
@@ -347,7 +362,7 @@ class ActivityFeedTracker:
             EVENT_ACTIVITY,
             {
                 "description": attrs.description,
-                "event_type_name": attrs.event_type_name,
+                "event_type_name": event_name or attrs.event_type_name,
                 "device_id": attrs.global_device_id,
                 "device_description": attrs.device_description,
                 "event_date": attrs.event_date,

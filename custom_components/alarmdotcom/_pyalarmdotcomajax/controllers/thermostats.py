@@ -78,6 +78,7 @@ class ThermostatController(BaseController[Thermostat]):
     async def set_state(
         self,
         id: Annotated[str, typer.Option(help="The ID of the thermostat.", show_default=False)],
+        *,
         state: Annotated[
             ThermostatState | None,
             typer.Option(
@@ -163,6 +164,8 @@ class ThermostatController(BaseController[Thermostat]):
             msg_body[ATTR_DESIRED_SCHEDULE_MODE] = schedule_mode.value
 
         await self._send_command(id, "setState", msg_body)
+        # Read back a successful write even if the provider omits a WebSocket delta.
+        self._request_reconcile("thermostat command")
 
     async def _handle_event(self, adc_resource: "AdcResourceT", message: BaseWSMessage) -> "AdcResourceT":
         """Handle light-specific WebSocket events."""

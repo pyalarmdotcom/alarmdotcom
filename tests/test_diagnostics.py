@@ -303,3 +303,18 @@ async def test_device_diagnostics_includes_matching_camera_only(
 
     assert len(result["cameras"]) == 1
     assert result["cameras"][0]["stream_info"]["data"]["attributes"]["proxyUrl"] == "**REDACTED**"
+
+
+def test_connection_counters_and_inventory(mock_hub_with_camera_resource):
+    """Only totals and availability are needed to distinguish connection failures."""
+    hub = mock_hub_with_camera_resource
+    hub.api.ws_controller.connected = False
+    hub.websocket_reconnections = 2
+    hub.api.reconcile_failures = 3
+    hub.api.last_refresh_errors = 1
+    hub.api.device_catalogs.temperature_inventory.return_value = {}
+    result = _connection_health(hub)
+    assert result["websocket_connected"] is False
+    assert result["websocket_reconnections"] == 2
+    assert result["reconcile_failures"] == 3
+    assert result["last_refresh_errors"] == 1

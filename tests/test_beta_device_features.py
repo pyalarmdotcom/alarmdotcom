@@ -182,3 +182,18 @@ async def test_scene_platform_publishes_scoped_automation_events(hass, monkeypat
     broker.publish(DeviceActivityMessage(id="another-device", event_type=163, value=30001.0))
     await hass.async_block_till_done()
     assert received == [{"device_id": device.id, "resource_id": "123-45", "scene": 1, "value": "KeyPressed2x"}]
+
+
+@pytest.mark.parametrize("ignore", [True, False])
+async def test_mixed_detection_filter_is_optional(hass, ignore):
+    """Skip ambiguous combinations only for users opting into the filter."""
+    sensor = CameraDetectionSensor(SimpleNamespace(available=True), "cam", "person", ignore_mixed=ignore)
+    sensor.hass = hass
+    sensor.async_write_ha_state = MagicMock()
+    try:
+        sensor._handle_activity(DeviceActivityMessage(id="cam", event_type=71, extra="cnff=Human,Animal,Vehicle"))
+        assert sensor.is_on is not ignore
+        sensor._handle_activity(DeviceActivityMessage(id="cam", event_type=210, extra="category=0"))
+        assert sensor.is_on
+    finally:
+        sensor._stop_timer()

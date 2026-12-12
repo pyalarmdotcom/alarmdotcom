@@ -78,12 +78,14 @@ class CameraDetectionSensor(BinarySensorEntity):
     _attr_is_on = False
 
     def __init__(
-        self, hub: AlarmHub, resource_id: str, classification: str, *, camera_name: str | None = None
+        self, hub: AlarmHub, resource_id: str, classification: str, *, camera_name: str | None = None,
+        ignore_mixed: bool = False,
     ) -> None:
         """Attach to the existing camera device without changing its entity ID."""
         self._hub = hub
         self._resource_id = resource_id
         self._classification = classification
+        self._ignore_mixed = ignore_mixed
         self._cancel_clear: CALLBACK_TYPE | None = None
         self._attr_unique_id = f"{resource_id}_{classification}_detected"
         self._attr_name = f"{classification.title()} detected"
@@ -114,7 +116,8 @@ class CameraDetectionSensor(BinarySensorEntity):
         """Refresh the pulse only for this sensor's classification."""
         if not isinstance(message, DeviceActivityMessage):
             return
-        if self._classification not in detected_objects(message.event_type, message.extra):
+        classes = detected_objects(message.event_type, message.extra)
+        if self._classification not in classes or (self._ignore_mixed and len(classes) > 1):
             return
         self._stop_timer()
         self._attr_is_on = True

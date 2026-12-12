@@ -24,7 +24,7 @@ from homeassistant.helpers.typing import DiscoveryInfoType
 
 from .binary_sensor_words import LANG_DOOR, LANG_WINDOW
 from .camera_detection import CameraDetectionSensor, log_camera_detection
-from .const import DOMAIN
+from .const import CONF_IGNORE_MIXED_ANALYTICS, DOMAIN
 from .entity import (
     AdcControllerT,
     AdcEntity,
@@ -104,7 +104,10 @@ async def async_setup_entry(
                 type(err).__name__,
             )
     entities.extend(
-        CameraDetectionSensor(hub, resource_id, classification, camera_name=camera_names.get(resource_id))
+        CameraDetectionSensor(
+            hub, resource_id, classification, camera_name=camera_names.get(resource_id),
+            ignore_mixed=config_entry.options.get(CONF_IGNORE_MIXED_ANALYTICS, False) is True,
+        )
         for resource_id in sorted(camera_ids)
         for classification in ("person", "vehicle", "animal", "package")
     )

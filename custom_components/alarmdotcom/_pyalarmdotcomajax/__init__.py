@@ -275,6 +275,8 @@ class AlarmBridge:
         self._auth_controller = AuthenticationController(
             self, username, password, mfa_token
         )
+        self.last_refresh_errors = 0
+        self.reconcile_failures = 0
         self._ws_controller = WebSocketClient(self)
 
         # Meta Resource Controllers
@@ -684,6 +686,7 @@ class AlarmBridge:
             return
 
         results = await asyncio.gather(*refresh_tasks, return_exceptions=True)
+        self.last_refresh_errors = sum(isinstance(result, Exception) for result in results)
 
         # One controller failing must not stop the others, but an authentication failure has to reach the
         # caller: it is how the hub learns that the session cannot be repaired and reauthentication is needed.
@@ -734,6 +737,7 @@ class AlarmBridge:
                 await self._device_catalogs._refresh()  # noqa: SLF001
             except Exception as err:
                 # Do not log response bodies or account identifiers.
+                self.reconcile_failures += 1
                 log.warning("Alarm.com device reconciliation failed (%s); device data may be stale.", type(err).__name__)
                 # Preserve any new request queued during this failed fetch.
                 if not self._reconcile_requested:

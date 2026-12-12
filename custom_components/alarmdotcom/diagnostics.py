@@ -119,8 +119,8 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
     try:
         cameras = await camera_session.get_camera_list()
     except Exception as err:
-        _LOGGER.debug("Diagnostics: camera list fetch failed: %s", err)
-        return {"status": "fetch_failed", "error": str(err)}
+        _LOGGER.debug("Diagnostics: camera list fetch failed: %s", type(err).__name__)
+        return {"status": "fetch_failed", "error": type(err).__name__}
 
     camera_details = []
     for camera in cameras:
@@ -134,9 +134,9 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
             detail["stream_info"] = await camera_session.get_stream_info(camera_id)
         except Exception as err:
             _LOGGER.debug(
-                "Diagnostics: stream info fetch failed for camera %s: %s", camera_id, err
+                "Diagnostics: stream info fetch failed (%s)", type(err).__name__
             )
-            detail["stream_info"] = {"status": "fetch_failed", "error": str(err)}
+            detail["stream_info"] = {"status": "fetch_failed", "error": type(err).__name__}
         camera_details.append(detail)
 
     return {"status": "ok", "cameras": camera_details}
@@ -153,10 +153,21 @@ def _connection_health(hub: AlarmHub) -> dict[str, Any]:
         if hub.api.active_system
         else None,
     }
+    counters = (
+        ("websocket_reconnections", hub.websocket_reconnections),
+        ("last_refresh_errors", hub.api.last_refresh_errors),
+        ("reconcile_failures", hub.api.reconcile_failures),
+    )
+    health.update({key: value for key, value in counters if isinstance(value, int)})
+    inventory = hub.api.device_catalogs.temperature_inventory()
+    if isinstance(inventory, dict):
+        health["temperature_inventory"] = inventory
     # Raw frames can contain access details and camera storage paths in a
     # query string. Keep only the fields needed to trace event delivery.
     controller = getattr(hub.api, "ws_controller", None)
     if controller is not None:
+        if isinstance(controller.connected, bool):
+            health["websocket_connected"] = controller.connected
         events = []
         for frame in controller.last_events:
             try:

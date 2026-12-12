@@ -107,3 +107,34 @@ async def test_setup_passes_explicit_janus_preference_to_camera(hass: HomeAssist
     camera._session.get_stream_info = AsyncMock(return_value={"streamType": "janus"})
     await camera.async_get_webrtc_config()
     camera._session.get_stream_info.assert_awaited_once_with("cam-1", preferred_transport="janus")
+
+
+async def test_empty_background_backoff_does_not_block_browser(hass: HomeAssistant) -> None:
+    """An unsupported stream should not repeatedly consume background requests."""
+    (camera,) = await _setup(hass, {})
+    camera.async_write_ha_state = MagicMock()
+    session = camera._session
+    session.get_stream_info = AsyncMock(side_effect=[None, {"cameraAuthToken": "fresh"}])
+    await camera._async_refresh_tokens()
+    await camera._async_refresh_tokens()
+    assert session.get_stream_info.await_count == 1
+    assert await camera.async_get_webrtc_config() == {"cameraAuthToken": "fresh"}
+    assert camera._retry_stream_after == 0
+
+
+async def test_on_demand_keeps_startup_and_browser_without_timer(hass, monkeypatch):
+    """The diagnostic option must not prevent a new browser from connecting."""
+    (camera,) = await _setup(hass, {"camera_on_demand": True})
+    camera.hass = hass
+    camera.entity_id = "camera.test"
+    camera.async_write_ha_state = MagicMock()
+    camera._session.get_stream_info = AsyncMock(return_value={"cameraAuthToken": "synthetic"})
+    timer = MagicMock()
+    monkeypatch.setattr("custom_components.alarmdotcom.camera.async_track_time_interval", timer)
+    await camera.async_added_to_hass()
+    try:
+        timer.assert_not_called()
+        await camera.async_get_webrtc_config()
+        assert camera._session.get_stream_info.await_count == 2
+    finally:
+        await camera.async_will_remove_from_hass()

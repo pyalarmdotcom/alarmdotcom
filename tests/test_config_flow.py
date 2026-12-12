@@ -409,7 +409,11 @@ async def test_camera_transport_option_is_offered_and_persisted(hass: HomeAssist
     schema = result["data_schema"]
     defaults = schema({"activity_poll_interval": 15, "full_state_poll_interval": 5})
     assert defaults["camera_stream_transport"] == "endToEnd"
+    assert defaults["ignore_mixed_analytics"] is False
+    assert defaults["camera_on_demand"] is False
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**defaults, "camera_stream_transport": "janus"},
+        result["flow_id"], {**defaults, "camera_stream_transport": "janus", "ignore_mixed_analytics": True, "camera_on_demand": True},
     )
     assert result["data"]["camera_stream_transport"] == "janus"
+    assert result["data"]["ignore_mixed_analytics"] is True
+    assert result["data"]["camera_on_demand"] is True

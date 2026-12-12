@@ -72,6 +72,8 @@ CONF_FULL_STATE_POLL_INTERVAL = "full_state_poll_interval"  # minutes
 # not document the token lifetime; 30 minutes is the value that was hardcoded
 # before this became an option (#93).
 CONF_CAMERA_TOKEN_REFRESH_INTERVAL = "camera_token_refresh_interval"  # minutes  # noqa: S105
+CONF_CAMERA_ON_DEMAND = "camera_on_demand"
+CONF_IGNORE_MIXED_ANALYTICS = "ignore_mixed_analytics"
 CONF_CAMERA_STREAM_TRANSPORT = "camera_stream_transport"
 CONF_ARM_MODE_OPTIONS = {
     CONF_FORCE_BYPASS: "Force Bypass",

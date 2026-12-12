@@ -32,9 +32,11 @@ from .const import (
     CONF_ARM_HOME,
     CONF_ARM_MODE_OPTIONS,
     CONF_ARM_NIGHT,
+    CONF_CAMERA_ON_DEMAND,
     CONF_CAMERA_STREAM_TRANSPORT,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL,
     CONF_FULL_STATE_POLL_INTERVAL,
+    CONF_IGNORE_MIXED_ANALYTICS,
     CONF_MFA_TOKEN,
     CONF_OPTIONS_DEFAULT,
     CONF_OTP,
@@ -550,6 +552,14 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
                 ): selector.selector(
                     {"number": {"min": 1, "max": 60, "step": 1, "unit_of_measurement": "minutes"}}
                 ),
+                vol.Optional(
+                    CONF_CAMERA_ON_DEMAND,
+                    default=self.options.get(CONF_CAMERA_ON_DEMAND, False),
+                ): selector.selector({"boolean": {}}),
+                vol.Optional(
+                    CONF_IGNORE_MIXED_ANALYTICS,
+                    default=self.options.get(CONF_IGNORE_MIXED_ANALYTICS, False),
+                ): selector.selector({"boolean": {}}),
                 vol.Optional(
                     CONF_CAMERA_STREAM_TRANSPORT,
                     default=self.options.get(

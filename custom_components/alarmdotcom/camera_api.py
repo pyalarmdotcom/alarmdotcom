@@ -609,11 +609,16 @@ class AlarmCameraSession:
                 camera_id,
             )
 
-        top_attrs = body.get("data", {}).get("attributes", {})
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
+            return None
+        top_attrs = data["attributes"]
         ice_servers_s = top_attrs.get("iceServers")
 
         try:
-            ice_servers = json.loads(ice_servers_s) if ice_servers_s else []
+            ice_servers = json.loads(ice_servers_s) if isinstance(ice_servers_s, str) else ice_servers_s
+            if not isinstance(ice_servers, list):
+                ice_servers = []
         except Exception as err:
             _LOGGER.warning(
                 "Failed to parse iceServers for camera %s: %s",
@@ -622,12 +627,16 @@ class AlarmCameraSession:
             )
             ice_servers = []
 
-        included = body.get("included", [])
+        included = [item for item in body.get("included") or [] if isinstance(item, dict)
+                    and isinstance(item.get("attributes"), dict)]
 
         # Preserve the pre-2026.11.06 transport by default (#177), while letting
         # accounts affected by #172 prefer Janus without editing source files.
         end_to_end = next((item for item in included
-                           if item.get("type") == "video/videoSources/endToEndWebrtcConnectionInfo"), None)
+                           if item.get("type") == "video/videoSources/endToEndWebrtcConnectionInfo"
+                           and all(item["attributes"].get(key) for key in (
+                               "cameraAuthToken", "signallingServerUrl", "signallingServerToken"
+                           ))), None)
         has_janus = bool(top_attrs.get("janusGatewayUrl") and top_attrs.get("janusToken"))
         if end_to_end is not None and (preferred_transport != "janus" or not has_janus):
             config = dict(end_to_end.get("attributes", {}))

@@ -8,6 +8,12 @@
 
 ---
 
+## 2026.12.13b0 (beta)
+
+- Improve camera transport selection and add optional controls for scheduled token requests and mixed analytics.
+- Detect matching mechanical lock failures, improve thermostat writes and expose connection and temperature inventory diagnostics.
+- [Testing instructions, credit and limitations](release-notes/2026.12.13b0.md)
+
 ## 2026.12.12
 
 - Keep TELUS identity reads on the selected provider. Thanks @Wheemer for ibasebcast/ha-alarmdotcom#216.

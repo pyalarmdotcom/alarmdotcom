@@ -91,6 +91,7 @@ class AlarmHub:
         self.close_jobs: list[CALLBACK_TYPE] = []
         self.available: bool = True
         self._refresh_auth_failed = False
+        self.websocket_reconnections = 0
         self._ws_dead = False
         self._reconnect_attempts: int = 0
         self._reconnect_task: asyncio.Task | None = None
@@ -272,6 +273,8 @@ class AlarmHub:
             await self._async_handle_ws_death()
 
         elif message.current_state in (pyadc.WebSocketState.CONNECTED, pyadc.WebSocketState.RECONNECTED):
+            if message.current_state == pyadc.WebSocketState.RECONNECTED:
+                self.websocket_reconnections += 1
             was_dead = self._ws_dead
             if was_dead:
                 log.info("Alarm.com websocket reconnected. Reconciling device state.")

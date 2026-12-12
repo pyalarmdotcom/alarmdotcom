@@ -17,6 +17,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from yarl import URL
 
 from .const import (
+    CONF_CAMERA_ON_DEMAND,
     CONF_CAMERA_STREAM_TRANSPORT,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL,
     CONF_OPTIONS_DEFAULT,
@@ -74,6 +75,7 @@ async def async_setup_entry(
         [
             AlarmDotComCamera(
                 camera_session, cam, entry.entry_id, refresh_interval,
+                on_demand=entry.options.get(CONF_CAMERA_ON_DEMAND, False) is True,
                 preferred_transport=entry.options.get(
                     CONF_CAMERA_STREAM_TRANSPORT, CONF_OPTIONS_DEFAULT[CONF_CAMERA_STREAM_TRANSPORT]
                 ),
@@ -97,6 +99,7 @@ class AlarmDotComCamera(Camera):
         token_refresh_interval: timedelta,
         *,
         preferred_transport: str = "endToEnd",
+        on_demand: bool = False,
     ) -> None:
         """Initialize the camera."""
         super().__init__()
@@ -106,10 +109,13 @@ class AlarmDotComCamera(Camera):
         self._entry_id = entry_id
         self._token_refresh_interval = token_refresh_interval
         self._preferred_transport = preferred_transport
+        self._on_demand = on_demand
 
         self._attr_unique_id = f"{entry_id}_camera_{self._id}"
         self._attr_name = self._name
         self._webrtc_config: dict | None = None
+        self._empty_streams = 0
+        self._retry_stream_after = 0.0
         self._last_empty_stream_warning: float | None = None
         self._remove_refresh: CALLBACK_TYPE | None = None
 
@@ -130,6 +136,8 @@ class AlarmDotComCamera(Camera):
 
         await self._fetch_stream_info()
 
+        if self._on_demand:
+            return
         self._remove_refresh = async_track_time_interval(
             self.hass,
             self._async_refresh_tokens,
@@ -144,7 +152,9 @@ class AlarmDotComCamera(Camera):
             self._remove_refresh = None
 
     async def _async_refresh_tokens(self, _now: Any = None) -> None:
-        """Refresh WebRTC tokens unconditionally."""
+        """Back off repeated empty background requests. Browser opens always fetch."""
+        if monotonic() < self._retry_stream_after:
+            return
         _LOGGER.debug("Refreshing WebRTC tokens for camera %s", self._id)
         await self._fetch_stream_info()
 
@@ -197,7 +207,7 @@ class AlarmDotComCamera(Camera):
                         _LOGGER.error(
                             "WebRTC re-login failed for camera %s: %s",
                             self._id,
-                            retry_err,
+                            type(retry_err).__name__,
                         )
                         self._webrtc_config = None
                         self.async_write_ha_state()
@@ -214,9 +224,8 @@ class AlarmDotComCamera(Camera):
 
             except Exception as err:
                 _LOGGER.error(
-                    "WebRTC token fetch error for camera %s: %s",
-                    self._id,
-                    err,
+                    "WebRTC token fetch error (%s)",
+                    type(err).__name__,
                 )
                 self._webrtc_config = None
                 self.async_write_ha_state()
@@ -224,6 +233,9 @@ class AlarmDotComCamera(Camera):
 
             if not config:
                 now = monotonic()
+                self._empty_streams = min(5, self._empty_streams + 1)
+                interval = self._token_refresh_interval.total_seconds()
+                self._retry_stream_after = now + min(7200, interval * 2 ** (self._empty_streams - 1))
                 if (self._last_empty_stream_warning is None
                         or now - self._last_empty_stream_warning >= 1800):
                     _LOGGER.warning("Empty stream info returned for camera %s", self._id)
@@ -231,6 +243,8 @@ class AlarmDotComCamera(Camera):
                 self._webrtc_config = None
             else:
                 self._webrtc_config = config
+                self._empty_streams = 0
+                self._retry_stream_after = 0.0
                 self._last_empty_stream_warning = None
                 _LOGGER.debug("WebRTC tokens refreshed for camera %s", self._id)
 

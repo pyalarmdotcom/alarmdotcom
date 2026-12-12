@@ -353,3 +353,13 @@ async def test_pending_reconcile_survives_failed_fetch():
     bridge.request_reconcile("first event", delay_s=0)
     await bridge._reconcile_task
     assert refresh.await_count == 2
+
+
+def test_temperature_inventory_excludes_values_and_identifiers():
+    """Only expose the presence of recognized temperature fields."""
+    catalog = DeviceCatalogController(FakeBridge())
+    catalog._included_resources = [MagicMock(
+        type="devices/remote-temperature-sensor",
+        attributes={"ambient_temp": 81, "description": "private", "other": "secret"},
+    )]
+    assert catalog.temperature_inventory() == {"devices/remote-temperature-sensor": {"count": 1, "ambient_temp": 1}}

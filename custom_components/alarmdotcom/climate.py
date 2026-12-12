@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic
+from typing import TYPE_CHECKING, Any, Generic, Protocol
 
 import _pyalarmdotcomajax as pyadc
 from homeassistant.components.climate import (
@@ -160,7 +160,7 @@ def hvac_mode_fn(controller: pyadc.ThermostatController, thermostat_id: str) -> 
     state = resource.attributes.state
     if state == pyadc.thermostat.ThermostatState.OFF:
         return HVACMode.OFF
-    if state == pyadc.thermostat.ThermostatState.HEAT:
+    if state in (pyadc.thermostat.ThermostatState.HEAT, pyadc.thermostat.ThermostatState.AUXHEAT):
         return HVACMode.HEAT
     if state == pyadc.thermostat.ThermostatState.COOL:
         return HVACMode.COOL
@@ -344,23 +344,45 @@ async def set_temperature_fn(
     thermostat_id: str,
     target_temp: float | None = None,
     current_hvac_mode: HVACMode | None = None,
+    *,
     target_temp_high: float | None = None,
     target_temp_low: float | None = None,
 ) -> None:
     """Set the target temperature."""
 
-    if target_temp_high and target_temp_low:
+    if target_temp_high is not None or target_temp_low is not None:
+        if target_temp is not None or target_temp_high is None or target_temp_low is None:
+            raise ServiceValidationError("Provide both temperature limits without a single setpoint.")
+        if target_temp_low >= target_temp_high:
+            raise ServiceValidationError("The heating target must be lower than the cooling target.")
         # Set both setpoints in a single API call to avoid triggering two state changes
         await controller.set_state(
             thermostat_id,
             heat_setpoint=target_temp_low,
             cool_setpoint=target_temp_high,
         )
-    elif target_temp is not None and current_hvac_mode is not None:
-        if current_hvac_mode == HVACMode.HEAT:
-            await controller.set_state(thermostat_id, heat_setpoint=target_temp)
-        elif current_hvac_mode == HVACMode.COOL:
-            await controller.set_state(thermostat_id, cool_setpoint=target_temp)
+    elif target_temp is not None and current_hvac_mode == HVACMode.HEAT:
+        await controller.set_state(thermostat_id, heat_setpoint=target_temp)
+    elif target_temp is not None and current_hvac_mode == HVACMode.COOL:
+        await controller.set_state(thermostat_id, cool_setpoint=target_temp)
+    else:
+        raise ServiceValidationError("Select Heat or Cool for one target, or supply both limits in Heat/Cool mode.")
+
+
+class TemperatureSetter(Protocol):
+    """Thermostat target callback with explicitly named range limits."""
+
+    async def __call__(
+        self,
+        controller: pyadc.ThermostatController,
+        thermostat_id: str,
+        target_temp: float | None,
+        current_hvac_mode: HVACMode | None,
+        *,
+        target_temp_high: float | None,
+        target_temp_low: float | None,
+    ) -> None:
+        """Apply one target or a range."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -403,17 +425,7 @@ class AdcClimateEntityDescription(
     """Set the fan mode."""
     # set_humidity_fn: Callable[[AdcControllerT, str, int], Coroutine[Any, Any, None]]
     # """Set the humidity."""
-    set_temperature_fn: Callable[
-        [
-            AdcControllerT,
-            str,
-            float | None,
-            HVACMode | None,
-            float | None,
-            float | None,
-        ],
-        Coroutine[Any, Any, None],
-    ]
+    set_temperature_fn: TemperatureSetter
     """Set the target temperature."""
 
 
@@ -532,6 +544,6 @@ class AdcClimateEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], ClimateEnti
             self.resource_id,
             kwargs.get("temperature"),  # HA sends ATTR_TEMPERATURE = "temperature"
             self.hvac_mode,
-            kwargs.get("target_temp_high"),
-            kwargs.get("target_temp_low"),
+            target_temp_high=kwargs.get("target_temp_high"),
+            target_temp_low=kwargs.get("target_temp_low"),
         )

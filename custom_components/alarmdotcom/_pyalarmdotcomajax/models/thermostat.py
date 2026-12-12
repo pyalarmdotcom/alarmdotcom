@@ -200,10 +200,7 @@ class Thermostat(AdcDeviceResource[ThermostatAttributes]):
     def supported_fan_durations(self) -> list[int]:
         """Return allowed fan durations for the current desired mode."""
 
-        if not self.attributes.supported_fan_durations:
-            return []
-
-        durations = sorted(set(self.attributes.supported_fan_durations))
+        durations = sorted(set(self.attributes.supported_fan_durations or []))
         if self.attributes.supports_indefinite_fan_on and 0 not in durations:
             durations.insert(0, 0)
         return durations

@@ -15,3 +15,16 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
     resource_type = ResourceType.DEVICE_CATALOG
     _resource_class = DeviceCatalog
     _requires_target_ids = True
+
+    def temperature_inventory(self) -> dict[str, dict[str, int]]:
+        """Count possible standalone sensors and known field names without values or IDs."""
+        inventory: dict[str, dict[str, int]] = {}
+        for item in self._included_resources:
+            if item.type not in ("devices/remote-temperature-sensor", "devices/commercial-temperature-sensor"):
+                continue
+            group = inventory.setdefault(item.type, {"count": 0})
+            group["count"] += 1
+            for key in ("temperature", "ambient_temp", "current_temperature", "temperature_unit", "uses_celsius"):
+                if key in (item.attributes or {}):
+                    group[key] = group.get(key, 0) + 1
+        return inventory
