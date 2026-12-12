@@ -159,6 +159,7 @@ class AlarmCameraSession:
         identity_id: str | None = None,
         _owns_session: bool = True,
         telus: bool = False,
+        bridge: AlarmBridge | None = None,
     ) -> None:
         self.username = username
         self.password = password
@@ -166,6 +167,7 @@ class AlarmCameraSession:
         self.mfa_cookie = mfa_cookie
         self.identity_id = identity_id
         self._owns_session = _owns_session
+        self._bridge = bridge
         self.telus = telus
         self.base_url = TELUS_URL_BASE if telus else URL_BASE
         self.api_url = self.base_url + "web/api/"
@@ -206,6 +208,9 @@ class AlarmCameraSession:
 
         See session_generation for the expected snapshot-then-repair usage pattern.
         """
+        if self._bridge is not None:
+            await self.repair_shared_session(prior_generation)
+            return
         async with self._login_lock:
             if prior_generation == self._login_generation:
                 await self.login()
@@ -217,19 +222,23 @@ class AlarmCameraSession:
 
     async def repair_shared_session(self, prior_generation: int) -> AlarmCameraSession:
         """
-        Replace a stale, externally-owned (owns_session=False) session with an independent one.
+        Check shared account auth before treating a camera rejection as expiry.
 
-        All camera entities on a config entry start out referencing the same
-        AlarmBridge-extracted session (see from_alarm_bridge). When that session goes
-        stale, without coordination each camera independently creates and logs into
-        its own separate replacement session on the same ~30-minute refresh cycle -
-        producing one real Alarm.com login per camera, all at once, repeatedly. Call
-        this instead of constructing a replacement directly: the first caller performs
-        the swap-and-login and caches the result on this (the original, now-stale)
-        session; concurrent or subsequently-failing callers on the same generation
-        reuse the cached replacement instead of creating their own.
+        A camera 403 can mean insufficient camera permissions while the account
+        session is still valid. The bridge's identity read already coordinates
+        genuine account-session recovery with other callers. Keep its session
+        and keep-alive lifecycle instead of creating an independent login.
+
+        Sessions supplied without a bridge retain the legacy fallback.
         """
         async with self._login_lock:
+            if self._bridge is not None:
+                if prior_generation == self._login_generation:
+                    await self._bridge.get(path="identities/", id=None)
+                    self._sync_bridge_session()
+                    self._login_generation += 1
+                return self
+
             if prior_generation == self._login_generation:
                 _LOGGER.info(
                     "Shared camera session became stale, creating independent session."
@@ -343,6 +352,7 @@ class AlarmCameraSession:
                 mfa_cookie=extracted_mfa_cookie or mfa_cookie,
                 _owns_session=False,
                 telus=getattr(bridge, "telus", False) is True,
+                bridge=bridge,
             )
 
         _LOGGER.warning(
@@ -364,22 +374,53 @@ class AlarmCameraSession:
         """Inject MFA cookie explicitly when needed."""
         return {MFA_COOKIE_KEY: self.mfa_cookie} if self.mfa_cookie else {}
 
+    def _sync_bridge_session(self) -> None:
+        """Follow the owning bridge when it replaces its session or auth state."""
+        if self._bridge is None:
+            return
+        session = getattr(self._bridge, "_websession", None)
+        if isinstance(session, aiohttp.ClientSession) and not session.closed:
+            self.session = session
+        if isinstance(key := getattr(self._bridge, "ajax_key", None), str) and key:
+            self.ajax_key = key
+        auth = getattr(self._bridge, "auth_controller", None)
+        if isinstance(mfa := getattr(auth, "mfa_cookie", None), str) and mfa:
+            self.mfa_cookie = mfa
+        # A camera response can rotate the shared cookie before the bridge has
+        # observed it. Never overwrite that newer cookie with its copied value.
+        if (cookie := self.session.cookie_jar.filter_cookies(URL(self.api_url)).get(MFA_COOKIE_KEY)) and cookie.value:
+            self.mfa_cookie = cookie.value
+
     def _sync_ajax_key(self, url: str) -> None:
         """Use the current anti-forgery cookie before sending an API request."""
+        self._sync_bridge_session()
         # The main bridge can renew our shared session between camera requests.
         # Its cookie jar changes, but the key copied at camera setup does not.
         # Sending the old header can cause a 403 and an unnecessary camera login.
         if (afg := self.session.cookie_jar.filter_cookies(URL(url)).get("afg")) and afg.value:
             self.ajax_key = afg.value
 
-    def _extract_cookies(self, resp: aiohttp.ClientResponse) -> None:
-        afg = resp.cookies.get("afg")
-        if afg:
+    def _extract_cookies(
+        self, resp: aiohttp.ClientResponse, *, session: aiohttp.ClientSession | None = None
+    ) -> None:
+        """Synchronize response cookies with the owner, ignoring retired sessions."""
+        request_session = self.session if session is None else session
+        if request_session is not self.session:
+            return
+        if self._bridge is not None and getattr(self._bridge, "_websession", None) is not request_session:
+            return
+        jar = request_session.cookie_jar.filter_cookies(URL(self.api_url))
+        afg = resp.cookies.get("afg") or jar.get("afg")
+        if afg and isinstance(afg.value, str) and afg.value:
             self.ajax_key = afg.value
+            if self._bridge is not None:
+                self._bridge.ajax_key = afg.value
 
-        mfa = resp.cookies.get(MFA_COOKIE_KEY)
-        if mfa and mfa.value != self.mfa_cookie:
+        mfa = resp.cookies.get(MFA_COOKIE_KEY) or jar.get(MFA_COOKIE_KEY)
+        if mfa and isinstance(mfa.value, str) and mfa.value:
             self.mfa_cookie = mfa.value
+            if self._bridge is not None:
+                self._bridge.auth_controller.mfa_cookie = mfa.value
 
     async def get(
         self,
@@ -397,7 +438,8 @@ class AlarmCameraSession:
         """
         if use_ajax:
             self._sync_ajax_key(url)
-        resp = await self.session.get(
+        request_session = self.session
+        resp = await request_session.get(
             url,
             headers=_build_headers(
                 accept or ACCEPT_JSONAPI,
@@ -407,7 +449,7 @@ class AlarmCameraSession:
             cookies=self._extra_cookies(),
             allow_redirects=True,
         )
-        self._extract_cookies(resp)
+        self._extract_cookies(resp, session=request_session)
         resp.raise_for_status()
         return resp
 
@@ -436,8 +478,9 @@ class AlarmCameraSession:
         if json_body is not None:
             kwargs["json"] = json_body
 
-        resp = await self.session.post(url, **kwargs)
-        self._extract_cookies(resp)
+        request_session = self.session
+        resp = await request_session.post(url, **kwargs)
+        self._extract_cookies(resp, session=request_session)
         resp.raise_for_status()
         return resp
 

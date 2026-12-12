@@ -168,7 +168,7 @@ class AlarmDotComCamera(Camera):
             except aiohttp.ClientResponseError as err:
                 if err.status in (401, 403):
                     _LOGGER.info(
-                        "WebRTC auth failure for camera %s (HTTP %s), re-authenticating.",
+                        "WebRTC auth failure for camera %s (HTTP %s), checking authentication.",
                         self._id,
                         err.status,
                     )
@@ -182,11 +182,9 @@ class AlarmDotComCamera(Camera):
                             # each independently re-authenticating.
                             await self._session.ensure_login(login_generation)
                         else:
-                            # Normal case: this camera is on the session shared with the
-                            # AlarmBridge (owns_session=False). repair_shared_session()
-                            # coordinates the swap to an independent session across all
-                            # cameras sharing it, so only one real login happens even
-                            # though all cameras' refresh timers tend to fire together.
+                            # A camera rejection does not prove account expiry.
+                            # Let the owning bridge check and repair shared auth;
+                            # retain its session and keep-alive lifecycle.
                             self._session = await self._session.repair_shared_session(
                                 login_generation
                             )
@@ -195,9 +193,9 @@ class AlarmDotComCamera(Camera):
 
                     except Exception as retry_err:
                         _LOGGER.error(
-                            "WebRTC re-login failed for camera %s: %s",
+                            "WebRTC auth recovery failed for camera %s: %s",
                             self._id,
-                            retry_err,
+                            type(retry_err).__name__,
                         )
                         self._webrtc_config = None
                         self.async_write_ha_state()
