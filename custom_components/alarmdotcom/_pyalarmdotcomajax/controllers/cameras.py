@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 import aiohttp
-from _pyalarmdotcomajax.const import API_URL_BASE, ResponseTypes
+from _pyalarmdotcomajax.const import ResponseTypes
 from _pyalarmdotcomajax.controllers.base import BaseController
 from _pyalarmdotcomajax.exceptions import (
     AuthenticationFailed,
@@ -42,7 +42,7 @@ class CameraController(BaseController[Camera]):
         fetch_started: float | None = None,
     ) -> None:
         """Refresh controller directly from the camera endpoint."""
-        url = f"{API_URL_BASE}{self._resource_url_override}"
+        url = f"{self._bridge.api_url}{self._resource_url_override}"
         text_rsp = ""
         payload: dict[str, Any] | None = None
 
@@ -152,7 +152,7 @@ class CameraController(BaseController[Camera]):
 
     async def get_live_stream_info(self, id: str) -> dict[str, Any] | None:
         """Fetch live WebRTC stream information for a camera."""
-        url = f"{API_URL_BASE}video/videoSources/liveVideoHighestResSources/{id}"
+        url = f"{self._bridge.api_url}video/videoSources/liveVideoHighestResSources/{id}"
         text_rsp = ""
 
         for attempt in range(2):

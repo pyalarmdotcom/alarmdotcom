@@ -27,7 +27,7 @@ def make_camera():
 ])
 async def test_snapshot_url_uses_api_metadata(attributes, expected):
     """Read the documented URL field without confusing it with image bytes."""
-    session = object.__new__(AlarmCameraSession)
+    session = AlarmCameraSession("test-user", session=MagicMock())
     response = MagicMock()
     response.json = AsyncMock(return_value={"data": {"attributes": attributes}})
     session.get = AsyncMock(return_value=response)

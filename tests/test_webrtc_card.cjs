@@ -262,3 +262,59 @@ test("brief dashboard reparenting cannot reset an exhausted retry budget", () =>
   card.connectedCallback();
   assert.equal(card._retryCount, 5);
 });
+
+
+test("Janus candidates arriving before the offer are retained and applied after it", async () => {
+  const { card } = loadCard();
+  const events = [];
+  const pc = { remoteDescription: null,
+    setRemoteDescription: async function(description) { this.remoteDescription = description; events.push("offer"); },
+    addIceCandidate: async function(candidate) { assert.ok(this.remoteDescription); events.push(candidate); },
+  };
+  card.pc = pc;
+  const generation = card._streamGeneration;
+  const candidate = { candidate: "candidate:fixture", sdpMid: "v", sdpMLineIndex: 0 };
+  await card._addRemoteCandidate(pc, candidate, generation);
+  assert.equal(events.length, 0);
+  await card._setRemoteDescription(pc, { type: "offer", sdp: "fixture" }, generation);
+  assert.equal(events[0], "offer");
+  assert.equal(events[1], candidate);
+  assert.equal(card._remoteCandidates.has(pc), false);
+});
+
+test("Janus completion markers become browser end-of-candidates after the offer", async () => {
+  const { card } = loadCard();
+  const received = [];
+  const pc = { remoteDescription: null,
+    setRemoteDescription: async function(value) { this.remoteDescription = value; },
+    addIceCandidate: async (candidate) => received.push(candidate),
+  };
+  card.pc = pc;
+  await card._addRemoteCandidate(pc, { completed: true }, card._streamGeneration);
+  await card._setRemoteDescription(pc, { type: "offer", sdp: "fixture" }, card._streamGeneration);
+  assert.deepEqual(received, [null]);
+});
+
+test("remote candidates from a replaced stream cannot reach its replacement", async () => {
+  const { card } = loadCard();
+  const oldPc = { remoteDescription: {}, addIceCandidate: () => assert.fail("stale candidate applied") };
+  const oldGeneration = card._streamGeneration;
+  card._streamGeneration++;
+  card.pc = {};
+  await card._addRemoteCandidate(oldPc, { candidate: "stale" }, oldGeneration);
+});
+
+test("a rejected queued candidate does not discard the remaining candidates", async () => {
+  const { card } = loadCard();
+  const received = [];
+  const pc = { remoteDescription: null,
+    setRemoteDescription: async function(value) { this.remoteDescription = value; },
+    addIceCandidate: async (candidate) => { if (candidate.bad) throw new Error("fixture"); received.push(candidate); },
+  };
+  card.pc = pc;
+  await card._addRemoteCandidate(pc, { bad: true }, card._streamGeneration);
+  const good = { candidate: "valid" };
+  await card._addRemoteCandidate(pc, good, card._streamGeneration);
+  await card._setRemoteDescription(pc, { type: "offer", sdp: "fixture" }, card._streamGeneration);
+  assert.equal(received[0], good);
+});

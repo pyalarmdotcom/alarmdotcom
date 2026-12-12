@@ -173,4 +173,4 @@ async def test_sensor_attaches_to_the_system_device(hass, manager: AutoOffManage
     hub = _make_hub(hass)
     sensor = AdcActiveAutoOffTimersSensor(hub=hub, auto_off_manager=manager)
 
-    assert sensor.device_info == {"identifiers": {(DOMAIN, "system-1")}}
+    assert sensor.device_info.as_dict() == {"identifiers": {(DOMAIN, "system-1")}}

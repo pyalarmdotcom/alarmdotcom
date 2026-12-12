@@ -9,14 +9,16 @@
         "error": {
             "cannot_connect": "Failed to connect to Alarm.com. Please check your network.",
             "invalid_auth": "Invalid username or password.",
+            "telus_invalid_auth": "My TELUS sign-in was rejected or requires additional verification.",
             "invalid_otp": "Invalid one-time password. Please check your code and try again.",
             "invalid_otp_method": "The selected delivery method is not supported.",
             "unknown": "An unexpected error occurred. Check logs for details."
         },
         "step": {
             "user": {
-                "title": "Log In to Alarm.com",
+                "title": "Log in to your security provider",
                 "data": {
+                    "provider": "Security provider",
                     "username": "Username",
                     "password": "Password"
                 }

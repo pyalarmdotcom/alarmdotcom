@@ -118,6 +118,28 @@ To help with a device, start with a model description and sanitized integration 
 
 ## Using the Integration
 
+### TELUS SmartHome Security
+
+In **Add Integration → Alarm.com**, select **TELUS SmartHome Security** as the
+security provider and enter the My TELUS credentials you use for the
+[SmartHome Security portal](https://smarthome-security.telus.com/). The default
+provider is **Alarm.com**, including for configuration entries created before this
+option was available.
+
+This option is for accounts that have migrated to My TELUS. If My TELUS requires
+a separate verification challenge that the integration cannot complete, setup
+reports a sign-in error. See the
+[TELUS account migration guide](https://www.telus.com/en/support/article/migrating-smarthome-security-credentials-to-my-telus).
+
+### Doorbell press events
+
+Cameras flagged as doorbells receive a **Doorbell** event entity. Use its **ring** event in automations. The ADC-VDB750 reports button presses as event 136. Other models may use different codes. This feature does not record clips.
+
+### Water meters
+
+The integration exposes daily usage, average daily usage and issue count when supplied. Combined meters and valves can share a device ID. Only confirmed gallon readings receive a volume unit.
+
+
 ### Installation
 
 1. Use [HACS](https://hacs.xyz/) (or **Settings > Marketplace**, if that is how it appears on your system) to find **Alarm.com**, repository `pyalarmdotcom/alarmdotcom`, and install the latest published stable release.

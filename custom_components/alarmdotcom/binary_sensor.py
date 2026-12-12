@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Generic
 
 import _pyalarmdotcomajax as pyadc
@@ -108,8 +109,10 @@ async def async_setup_entry(
         for classification in ("person", "vehicle", "animal", "package")
     )
     if camera_ids:
+        # Correlate analytics without logging a camera name or account/device ID.
+        sources = {key: index for index, key in enumerate(sorted(camera_ids), 1)}
         config_entry.async_on_unload(hub.api.events.subscribe(
-            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, log_camera_detection, ids=sorted(camera_ids),
+            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, partial(log_camera_detection, sources=sources), ids=sorted(camera_ids),
         ))
     async_add_entities(entities)
 

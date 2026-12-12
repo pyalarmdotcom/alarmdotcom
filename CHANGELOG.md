@@ -8,6 +8,13 @@
 
 ---
 
+## 2026.12.11
+
+- Promote December sign-in, arming, panel-state, contact and shared camera discovery fixes.
+- Include TELUS and WebRTC changes by @Wheemer, water meters by @DeGenX-TNTechie, doorbell events by @joey12725 and glass-break classification by @catellie.
+- Preserve water issue counts, distinguish anonymous camera sources and migrate tests to Core 2026.12.1.
+- See [release notes](release-notes/2026.12.11.md) for contributor links and limitations.
+
 ## 2026.12.9b0 (beta)
 
 - Qualify conflicting recent partition event/REST states and request a recheck (#576, #585).

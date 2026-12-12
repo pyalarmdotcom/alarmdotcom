@@ -29,6 +29,7 @@ from _pyalarmdotcomajax.models.jsonapi import Resource
 from _pyalarmdotcomajax.util import resources_pretty, resources_raw
 from bs4 import BeautifulSoup
 from rich.console import Group
+from yarl import URL
 
 if TYPE_CHECKING:
     from _pyalarmdotcomajax import AlarmBridge
@@ -37,6 +38,12 @@ VIEWSTATE_FIELD = "__VIEWSTATE"
 VIEWSTATEGENERATOR_FIELD = "__VIEWSTATEGENERATOR"
 EVENTVALIDATION_FIELD = "__EVENTVALIDATION"
 PREVIOUSPAGE_FIELD = "__PREVIOUSPAGE"
+
+TELUS_LOGIN_PAGE = URL("https://www.telus.com/smarthome-login-v2/login")
+TELUS_GATEWAY = URL("https://auth-gateway.telus.com")
+TELUS_PASSWORD_FLOW = TELUS_GATEWAY / "v1/flows/smarthome_login_v1"
+TELUS_SESSION_CHECK = TELUS_GATEWAY / "v1/flows/login"
+TELUS_AUTHORIZATION = TELUS_GATEWAY / "as/authorization.oauth2"
 
 TWO_FACTOR_PATH = "engines/twoFactorAuthentication/twoFactorAuthentications"
 
@@ -217,6 +224,11 @@ class AuthenticationController:
             raise AuthenticationFailed("Username and password are required.")
 
         self._bridge.ajax_key = None
+        if getattr(self._bridge, "telus", False) is True:
+            await self._submit_telus_credentials(await self._telus_authorization_url())
+            await self._initialize_account()
+            self.login_step = "signed in"
+            return
 
         #
         # Step 1: Get login page and cookies
@@ -345,14 +357,89 @@ class AuthenticationController:
             except Exception as err:
                 raise UnexpectedResponse from err
 
-    async def _login_otp_discovery(self) -> None:
-        """Step 3 of login process. Determine whether OTP is required."""
+    async def _telus_authorization_url(self) -> URL | None:
+        """Start TELUS portal sign-in and read its authorization redirect."""
+        async with self._bridge.create_request(
+            "get", f"{const.TELUS_URL_BASE}web/Default.aspx", const.ResponseTypes.HTML, use_ajax_key=False
+        ) as response:
+            response.raise_for_status()
+            if self._is_portal_dashboard(response.url):
+                return None
+            if response.url.with_query(None) != TELUS_LOGIN_PAGE:
+                raise UnexpectedResponse("Unexpected My TELUS login page.")
+            authorize = URL(response.url.query.get("goto", ""))
+            callback = URL(authorize.query.get("redirect_uri", ""))
+            if (
+                authorize.with_query(None) != TELUS_AUTHORIZATION
+                or callback.with_query(None) != URL(const.TELUS_URL_BASE) / "web/api/TokenSso.ashx"
+            ):
+                raise UnexpectedResponse("Unexpected My TELUS authorization redirect.")
+            return authorize
 
+    async def _submit_telus_credentials(self, authorize: URL | None) -> None:
+        """Sign in with My TELUS and let the portal establish its own session."""
+        if authorize is None:
+            return
+
+        async with self._bridge.create_request(
+            "post",
+            str(TELUS_PASSWORD_FLOW),
+            const.ResponseTypes.JSON,
+            use_ajax_key=False,
+            allow_redirects=False,
+            headers={"Origin": str(TELUS_LOGIN_PAGE.origin()), "Referer": str(TELUS_LOGIN_PAGE)},
+            json={"authdomain": "telus", "loginid": self._username, "password": self._password},
+        ) as response:
+            if response.status in (400, 401, 403, 423):
+                raise AuthenticationFailed("My TELUS rejected the password sign-in.")
+            if response.status == 429 or response.status >= 500:
+                raise ServiceUnavailable("My TELUS sign-in is unavailable.")
+            if not 200 <= response.status < 300:
+                raise UnexpectedResponse("Unexpected response from My TELUS password sign-in.")
+
+        async with self._bridge.create_request(
+            "post",
+            str(TELUS_SESSION_CHECK),
+            const.ResponseTypes.JSON,
+            use_ajax_key=False,
+            allow_redirects=False,
+            headers={"Origin": str(TELUS_LOGIN_PAGE.origin()), "Referer": str(TELUS_LOGIN_PAGE)},
+            params={"acr": authorize.query.get("acr_values", "ci-loa2-smarthome")},
+            skip_auto_headers={"Content-Type"},
+        ) as response:
+            if response.status in (400, 401, 403):
+                raise AuthenticationFailed("My TELUS requires additional verification.")
+            if response.status == 429 or response.status >= 500:
+                raise ServiceUnavailable("My TELUS session verification is unavailable.")
+            if not 200 <= response.status < 300:
+                raise UnexpectedResponse(
+                    f"My TELUS session verification returned HTTP {response.status} "
+                    f"({response.content_type})."
+                )
+
+        async with self._bridge.create_request(
+            "get", str(authorize), const.ResponseTypes.HTML, use_ajax_key=False
+        ) as response:
+            if response.status == 429 or response.status >= 500:
+                raise ServiceUnavailable("TELUS SmartHome Security is unavailable.")
+            if response.status != 200 or not self._is_portal_dashboard(response.url):
+                raise AuthenticationFailed("My TELUS did not establish a SmartHome Security session.")
+
+    @staticmethod
+    def _is_portal_dashboard(url: URL) -> bool:
+        """Check that the authorization flow finished at the TELUS dashboard."""
+        return url.origin() == URL(const.TELUS_URL_BASE).origin() and (
+            url.path == "/web/system" or url.path.startswith("/web/system/")
+        )
+
+    async def _initialize_account(self) -> None:
+        """Load identities, profiles, and provider information."""
         # User ID required to check OTP status
         self.login_step = "looking up account identity"
         # Sequential, like the upstream library's single identity read: a parallel profile read opens a second
         # connection during sign-in, and on slow provider paths each new connection costs seconds (issue #157).
         await self._identities.initialize()
+
         if not self._identities.items:
             raise UnexpectedResponse("No identities found.")
 
@@ -371,6 +458,9 @@ class AuthenticationController:
         else:
             log.error("No dealer ID found.")
 
+    async def _login_otp_discovery(self) -> None:
+        """Read the Alarm.com account's two-factor settings."""
+        await self._initialize_account()
         self.login_step = "checking two-factor requirements"
         response = await self._bridge.get(path=TWO_FACTOR_PATH, id=self._identities.items[0].id)
 

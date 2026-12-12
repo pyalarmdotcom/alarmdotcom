@@ -7,14 +7,12 @@ import json
 import logging
 from enum import Enum
 from time import monotonic
-from typing import TYPE_CHECKING
 
 import aiohttp
+from _pyalarmdotcomajax import AlarmBridge
+from _pyalarmdotcomajax.const import TELUS_URL_BASE
 from bs4 import BeautifulSoup
 from yarl import URL
-
-if TYPE_CHECKING:
-    from _pyalarmdotcomajax import AlarmBridge
 
 URL_BASE = "https://www.alarm.com/"
 API_URL_BASE = URL_BASE + "web/api/"
@@ -132,10 +130,11 @@ CONTENT_FORM = {"Content-Type": "application/x-www-form-urlencoded", "charset": 
 def _build_headers(
     accept: dict[str, str] | None = None,
     ajax_key: str | None = None,
+    referer: str = REFERER,
 ) -> dict[str, str]:
     headers: dict[str, str] = {
         "User-Agent": USER_AGENT,
-        "Referer": REFERER,
+        "Referer": referer,
         "Connection": "keep-alive",
     }
     if accept:
@@ -148,7 +147,7 @@ def _build_headers(
 class AlarmCameraSession:
     """Manages an authenticated Alarm.com HTTP session for camera/WebRTC access."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
         username: str,
         password: str | None = None,
@@ -159,6 +158,7 @@ class AlarmCameraSession:
         identity_id: str | None = None,
         *,
         _owns_session: bool = True,
+        telus: bool = False,
     ) -> None:
         self.username = username
         self.password = password
@@ -166,6 +166,9 @@ class AlarmCameraSession:
         self.mfa_cookie = mfa_cookie
         self.identity_id = identity_id
         self._owns_session = _owns_session
+        self.telus = telus
+        self.base_url = TELUS_URL_BASE if telus else URL_BASE
+        self.api_url = self.base_url + "web/api/"
 
         self.cookie_jar = cookie_jar or aiohttp.CookieJar(unsafe=True)
         self.session = session or aiohttp.ClientSession(cookie_jar=self.cookie_jar)
@@ -235,6 +238,7 @@ class AlarmCameraSession:
                     username=self.username,
                     password=self.password,
                     mfa_cookie=self.mfa_cookie,
+                    telus=self.telus,
                 )
                 await replacement.login()
                 self._replacement_session = replacement
@@ -338,13 +342,14 @@ class AlarmCameraSession:
                 ajax_key=extracted_ajax_key,
                 mfa_cookie=extracted_mfa_cookie or mfa_cookie,
                 _owns_session=False,
+                telus=getattr(bridge, "telus", False) is True,
             )
 
         _LOGGER.warning(
             "Camera session: could not extract session from pyalarmdotcomajax "
             "(library internals may have changed). Falling back to independent login."
         )
-        return cls(username=username, password=password, mfa_cookie=mfa_cookie)
+        return cls(username=username, password=password, mfa_cookie=mfa_cookie, telus=getattr(bridge, "telus", False) is True)
 
     @property
     def session_data(self) -> dict:
@@ -394,7 +399,11 @@ class AlarmCameraSession:
             self._sync_ajax_key(url)
         resp = await self.session.get(
             url,
-            headers=_build_headers(accept or ACCEPT_JSONAPI, self.ajax_key if use_ajax else None),
+            headers=_build_headers(
+                accept or ACCEPT_JSONAPI,
+                self.ajax_key if use_ajax else None,
+                f"{self.base_url}web/system/home",
+            ),
             cookies=self._extra_cookies(),
             allow_redirects=True,
         )
@@ -417,6 +426,7 @@ class AlarmCameraSession:
             "headers": _build_headers(
                 accept or ACCEPT_JSONAPI,
                 self.ajax_key if use_ajax else None,
+                f"{self.base_url}web/system/home",
             ),
             "cookies": self._extra_cookies(),
             "allow_redirects": True,
@@ -435,6 +445,13 @@ class AlarmCameraSession:
         """Perform full scraper login."""
         if not self.password:
             raise ValueError("Password required for independent login")
+
+        if self.telus:
+
+            bridge = AlarmBridge(self.username, self.password, telus=True, session_factory=lambda: self.session)
+            await bridge.login()
+            self.ajax_key = bridge.ajax_key
+            return AuthResult.SUCCESS
 
         _LOGGER.debug("Loading login page...")
         resp = await self.get(f"{URL_BASE}login", accept=ACCEPT_HTML, use_ajax=False)
@@ -483,7 +500,7 @@ class AlarmCameraSession:
 
     async def _load_identity(self) -> None:
         _LOGGER.debug("Loading user identity...")
-        resp = await self.get(f"{API_URL_BASE}identities")
+        resp = await self.get(f"{self.api_url}identities")
         body = await resp.json()
         data = body.get("data")
 
@@ -497,7 +514,7 @@ class AlarmCameraSession:
     async def _check_mfa(self) -> AuthResult:
         """Check MFA requirement."""
         _LOGGER.debug("Checking MFA requirements...")
-        resp = await self.get(f"{API_URL_BASE}{TWO_FACTOR_PATH}/{self.identity_id}")
+        resp = await self.get(f"{self.api_url}{TWO_FACTOR_PATH}/{self.identity_id}")
         body = await resp.json()
         attrs = body.get("data", {}).get("attributes", {})
 
@@ -537,7 +554,7 @@ class AlarmCameraSession:
 
     async def _fetch_camera_list(self) -> list[dict]:
         """Read the complete inventory; malformed responses are not empty inventories."""
-        resp = await self.get(f"{API_URL_BASE}video/devices/cameras")
+        resp = await self.get(f"{self.api_url}video/devices/cameras")
         try:
             body = await resp.json()
         finally:
@@ -559,7 +576,7 @@ class AlarmCameraSession:
 
     async def get_snapshot_url(self, camera_id: str) -> str | None:
         """Request an ephemeral image URL, keeping it out of logs and HA state."""
-        resp = await self.get(f"{API_URL_BASE}video/snapshots/{camera_id}")
+        resp = await self.get(f"{self.api_url}video/snapshots/{camera_id}")
         try:
             body = await resp.json()
         finally:
@@ -580,7 +597,7 @@ class AlarmCameraSession:
         camera.py needs 401/403 to bubble up so it can retry auth.
         """
         resp = await self.get(
-            f"{API_URL_BASE}video/videoSources/liveVideoHighestResSources/{camera_id}"
+            f"{self.api_url}video/videoSources/liveVideoHighestResSources/{camera_id}"
         )
         body = await resp.json()
 

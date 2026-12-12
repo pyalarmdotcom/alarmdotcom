@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from _pyalarmdotcomajax.const import API_URL_BASE
 from _pyalarmdotcomajax.models.jsonapi import JsonApiBaseElement
 
 if TYPE_CHECKING:
@@ -152,7 +151,7 @@ class DeviceAccessManager:
             raise AccessValidationError("User and system IDs must contain decimal digits only.")
         async with self._lock:
             current = await self._bridge.request(
-                "get", f"{API_URL_BASE}users/access/deviceAccesses/{user_id}",
+                "get", f"{self._bridge.api_url}users/access/deviceAccesses/{user_id}",
                 success_response_class=AccessDocument, headers={"context-id": system_id},
             )
             return public_access_schedule(current.data, user_id)
@@ -162,7 +161,7 @@ class DeviceAccessManager:
         if not all(value and value.isascii() and value.isdecimal() for value in (user_id, system_id)):
             raise AccessValidationError("User and system IDs must contain decimal digits only.")
         start, finish = validate_period(begin, end)
-        url = f"{API_URL_BASE}users/access/deviceAccesses/{user_id}"
+        url = f"{self._bridge.api_url}users/access/deviceAccesses/{user_id}"
         async with self._lock:
             # Fetch immediately before writing so PINs and other fields are not
             # sourced from stale cached entity data or supplied by an automation.

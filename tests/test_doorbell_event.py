@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBroker, EventBrokerTopic
 from _pyalarmdotcomajax.websocket.client import WebSocketClient
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.alarmdotcom import event as platform
 from custom_components.alarmdotcom.const import DOMAIN
@@ -42,8 +42,8 @@ async def test_only_doorbell_entities_ring(hass):
     await platform.async_setup_entry(hass, entry, entities.extend)
     assert [entity.unique_id for entity in entities] == [f"{DOORBELL}_doorbell"]
     doorbell = entities[0]
-    assert doorbell.device_info["name"] == "Porch"
-    assert doorbell.device_info["identifiers"] == {(DOMAIN, f"camera_{DOORBELL}")}
+    assert doorbell.device_info.name == "Porch"
+    assert doorbell.device_info.identifiers == {(DOMAIN, f"camera_{DOORBELL}")}
     doorbell.hass = hass
     doorbell.entity_id = "event.porch_doorbell"
     doorbell.async_write_ha_state = MagicMock()

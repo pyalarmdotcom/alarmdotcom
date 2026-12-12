@@ -52,7 +52,7 @@ def detected_objects(event_type: int, extra: str) -> set[str]:
 
 
 @callback
-def log_camera_detection(message: Any) -> None:
+def log_camera_detection(message: Any, *, sources: dict[str, int] | None = None) -> None:
     """Log only the event type and allowlisted object classes."""
     if (
         not _LOGGER.isEnabledFor(logging.DEBUG)
@@ -62,9 +62,10 @@ def log_camera_detection(message: Any) -> None:
         return
     classifications = detected_objects(message.event_type, message.extra)
     _LOGGER.debug(
-        "Camera analytics event type=%s classifications=%s",
+        "Camera analytics event type=%s classifications=%s%s",
         message.event_type,
         ", ".join(sorted(classifications)) or "none",
+        f" source={sources[message.id]}" if sources and message.id in sources else "",
     )
 
 

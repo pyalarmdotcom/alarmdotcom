@@ -15,6 +15,7 @@ DEBUG_REQUEST_DUMP_MAX_LEN = 1000
 
 # URLS: BEGIN
 URL_BASE = "https://www.alarm.com/"
+TELUS_URL_BASE = "https://smarthome-security.telus.com/"
 API_URL_BASE = URL_BASE + "web/api/"
 
 ATTR_STATE = "state"

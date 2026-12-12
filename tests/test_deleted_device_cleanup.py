@@ -21,7 +21,7 @@ from _pyalarmdotcomajax.websocket.client import ConnectionEvent, WebSocketState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.alarmdotcom.camera_detection import CameraDetectionSensor
 from custom_components.alarmdotcom.const import DOMAIN
@@ -194,5 +194,5 @@ async def test_incomplete_camera_discovery_preserves_detection_entities(
 def test_detection_sensor_registers_camera_name() -> None:
     """Register the same device name even if the binary sensor platform starts first."""
     entity = CameraDetectionSensor(MagicMock(), "123-1", "person", camera_name="Backyard")
-    assert entity.device_info["name"] == "Backyard"
+    assert entity.device_info.name == "Backyard"
     assert entity.unique_id == "123-1_person_detected"

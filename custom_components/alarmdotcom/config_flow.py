@@ -16,6 +16,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -39,8 +40,11 @@ from .const import (
     CONF_OTP,
     CONF_OTP_METHOD,
     CONF_OTP_METHODS_LIST,
+    CONF_PROVIDER,
     CONF_REMOVE_ARM_CODE,
     DOMAIN,
+    PROVIDER_ALARMCOM,
+    PROVIDER_TELUS,
 )
 from .schema import vol
 
@@ -124,11 +128,22 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_MFA_TOKEN: user_input.get(CONF_MFA_TOKEN),
             }
 
+            provider = (
+                self._existing_entry.data.get(CONF_PROVIDER, PROVIDER_ALARMCOM)
+                if self._existing_entry
+                else user_input.get(CONF_PROVIDER, PROVIDER_ALARMCOM)
+            )
+            if provider == PROVIDER_TELUS:
+                self.config[CONF_PROVIDER] = PROVIDER_TELUS
+
+            LOGGER.debug("Logging in to provider %s", provider)
+
             self.bridge = pyadc.AlarmBridge(
                 username=self.config[CONF_USERNAME],
                 password=self.config[CONF_PASSWORD],
                 mfa_token=self.config[CONF_MFA_TOKEN],
                 session_factory=lambda: async_create_clientsession(self.hass, connector_owner=False),
+                telus=provider == PROVIDER_TELUS,
             )
 
             try:
@@ -140,16 +155,10 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_otp_select_method()
             except pyadc.MustConfigureMfa:
                 return self.async_abort(reason="must_enable_2fa")
-            except (
-                TimeoutError,
-                aiohttp.ClientError,
-                pyadc.UnexpectedResponse,
-                pyadc.ServiceUnavailable,
-                pyadc.NotAuthorized,
-            ):
+            except (TimeoutError, aiohttp.ClientError, pyadc.ServiceUnavailable, pyadc.UnexpectedResponse, pyadc.NotAuthorized):
                 errors["base"] = "cannot_connect"
             except pyadc.AuthenticationFailed:
-                errors["base"] = "invalid_auth"
+                errors["base"] = "telus_invalid_auth" if provider == PROVIDER_TELUS else "invalid_auth"
             except Exception:
                 errors["base"] = "unknown"
             else:
@@ -171,6 +180,19 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             }
         )
+
+        if self._existing_entry is None:
+            creds_schema = creds_schema.extend({
+                vol.Optional(CONF_PROVIDER, default=PROVIDER_ALARMCOM): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=PROVIDER_ALARMCOM, label="Alarm.com"),
+                            SelectOptionDict(value=PROVIDER_TELUS, label="TELUS SmartHome Security"),
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            })
 
         return self.async_show_form(
             step_id="user",
@@ -301,6 +323,7 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             except (
                 TimeoutError,
                 aiohttp.ClientError,
+                pyadc.ServiceUnavailable,
                 pyadc.UnexpectedResponse,
                 pyadc.NotAuthorized,
             ):

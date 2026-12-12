@@ -19,10 +19,10 @@ import humps
 from _pyalarmdotcomajax._version import __version__
 from _pyalarmdotcomajax.access import DeviceAccessManager
 from _pyalarmdotcomajax.const import (
-    API_URL_BASE,
     LOGIN_READ_TIMEOUT_S,
     REQUEST_RETRY_LIMIT,
     SUBMIT_RETRY_LIMIT,
+    TELUS_URL_BASE,
     URL_BASE,
     ResponseTypes,
 )
@@ -51,6 +51,7 @@ from _pyalarmdotcomajax.controllers.trouble_conditions import TroubleConditionCo
 from _pyalarmdotcomajax.controllers.users import (
     AvailableSystemsController,
 )
+from _pyalarmdotcomajax.controllers.water_meter import WaterMeterController
 from _pyalarmdotcomajax.controllers.water_sensors import WaterSensorController
 from _pyalarmdotcomajax.controllers.water_valve import WaterValveController
 from _pyalarmdotcomajax.events import (
@@ -93,6 +94,7 @@ from _pyalarmdotcomajax.models import (
     thermostat,
     trouble_condition,
     user,
+    water_meter,
     water_sensor,
     water_valve,
 )
@@ -162,6 +164,7 @@ __all__: tuple[str, ...] = (  # noqa: RUF022
     "thermostat",
     "trouble_condition",
     "user",
+    "water_meter",
     "water_sensor",
     "water_valve",
     # controllers
@@ -230,12 +233,16 @@ class AlarmBridge:
         mfa_token: str | None = None,
         *,
         session_factory: Callable[[], aiohttp.ClientSession] | None = None,
+        telus: bool = False,
     ) -> None:
         """Initialize alarm bridge."""
 
         # We allow username and password to be set after initialization so that we can use an instantiated
         # (but not initialized) AlarmBridge to populate the adc cli command list.
 
+        self.telus = telus
+        self.base_url = TELUS_URL_BASE if telus else URL_BASE
+        self.api_url = self.base_url + "web/api/"
         self._initialized = False
         self.device_access = DeviceAccessManager(self)
 
@@ -289,6 +296,7 @@ class AlarmBridge:
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
         self._water_valves = WaterValveController(self)
+        self._water_meters = WaterMeterController(self)
 
         self._image_sensors = ImageSensorController(self)
         self._image_sensor_images = ImageSensorImageController(self)
@@ -318,7 +326,7 @@ class AlarmBridge:
         """Check if we are still logged in. Also functions as keep alive signal."""
 
         try:
-            url = f"{URL_BASE[:-1]}{self.auth_controller.keep_alive_url}?"
+            url = f"{self.base_url[:-1]}{self.auth_controller.keep_alive_url}?"
             f"timestamp={round(datetime.now().timestamp())}"
         except IndexError as err:
             # User has yet to log in.
@@ -842,6 +850,11 @@ class AlarmBridge:
         return self._water_valves
 
     @property
+    def water_meters(self) -> WaterMeterController:
+        """Get the water meters controller."""
+        return self._water_meters
+
+    @property
     def auth_controller(self) -> AuthenticationController:
         """Get the authentication controller."""
         return self._auth_controller
@@ -871,9 +884,12 @@ class AlarmBridge:
     def get_controller(self, resource_id: str) -> BaseController:
         """Get the resource controller for a given resource."""
 
+        # Prefer the managed device if a water meter shares its raw ID.
         for controller in self.resource_controllers:
-            if resource_id in controller:
+            if controller is not self._water_meters and resource_id in controller:
                 return controller
+        if resource_id in self._water_meters:
+            return self._water_meters
 
         raise UnknownDevice(f"Couldn't find controller for: {resource_id}")
 
@@ -900,12 +916,17 @@ class AlarmBridge:
     def resources(self) -> dict[str, AdcResource]:
         """Get ADC resources across all controllers."""
 
-        return {
+        # Preserve legacy raw-ID lookup for valves and other managed devices.
+        # Water meters remain individually accessible through water_meters.
+        resources = {meter.id: meter for meter in self._water_meters}
+        resources.update({
             resource.id: resource
             for controller in self.resource_controllers
+            if controller is not self._water_meters
             for resource in controller.items
             if isinstance(resource, AdcResource)
-        }
+        })
+        return resources
 
     @property
     def managed_devices(
@@ -982,8 +1003,11 @@ class AlarmBridge:
 
         kwargs["headers"].update(
             {
-                "User-Agent": f"ha-alarmdotcom/{__version__}",
-                "Referrer": "https://www.alarm.com/web/system/home",
+                "User-Agent": f"ha-alarmdotcom/{__version__}" if not self.telus else (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+                ),
+                "Referer": kwargs["headers"].get("Referer", f"{self.base_url}web/system/home"),
                 "Connection": "keep-alive",
             }
         )
@@ -1018,7 +1042,7 @@ class AlarmBridge:
             log.debug("Creating new websession.")
             self._websession = (self._session_factory or aiohttp.ClientSession)()
 
-        if use_mfa_cookie and self._auth_controller.mfa_cookie:
+        if use_mfa_cookie and self._auth_controller.mfa_cookie and str(url).startswith(self.base_url):
             kwargs.setdefault("cookies", {}).update(
                 {MFA_COOKIE_KEY: self._auth_controller.mfa_cookie}
             )
@@ -1331,7 +1355,7 @@ class AlarmBridge:
             # Explode IDs if id is a list.
             path += "?" + "&".join([f"ids[]={n}" for n in id])
 
-        return f"{API_URL_BASE}{path}"
+        return f"{self.api_url}{path}"
 
     @overload
     async def get(

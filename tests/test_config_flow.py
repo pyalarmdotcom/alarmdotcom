@@ -15,7 +15,7 @@ import pytest
 from homeassistant import config_entries, data_entry_flow
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.alarmdotcom._pyalarmdotcomajax as pyadc
 from custom_components.alarmdotcom.const import (
@@ -27,8 +27,10 @@ from custom_components.alarmdotcom.const import (
     CONF_OPTIONS_DEFAULT,
     CONF_OTP,
     CONF_OTP_METHOD,
+    CONF_PROVIDER,
     CONF_REMOVE_ARM_CODE,
     DOMAIN,
+    PROVIDER_TELUS,
 )
 
 VALID_CREDS = {CONF_USERNAME: "test@example.com", CONF_PASSWORD: "hunter2"}
@@ -50,21 +52,25 @@ async def test_user_step_shows_form(hass: HomeAssistant) -> None:
     assert result["errors"] == {}
 
 
+@pytest.mark.parametrize("provider", [None, PROVIDER_TELUS])
 async def test_full_flow_success_no_otp(
-    hass: HomeAssistant, mock_bridge_class, mock_bridge, mock_setup_entry
+    hass: HomeAssistant, mock_bridge_class, mock_bridge, mock_setup_entry, provider,
 ) -> None:
     """A user without 2FA enabled logs in and gets a config entry immediately."""
     result = await _start_user_flow(hass)
 
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], VALID_CREDS
-    )
+    credentials = dict(VALID_CREDS)
+    if provider:
+        credentials[CONF_PROVIDER] = provider
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], credentials)
 
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
     mock_bridge.fetch_full_state.assert_not_awaited()
     assert result["title"] == "Test System (test@example.com)"
     assert result["data"][CONF_USERNAME] == VALID_CREDS[CONF_USERNAME]
     assert result["data"][CONF_PASSWORD] == VALID_CREDS[CONF_PASSWORD]
+    assert result["data"].get(CONF_PROVIDER) == provider
+    assert mock_bridge_class.call_args.kwargs["telus"] is (provider == PROVIDER_TELUS)
 
     # Unique ID should be the Alarm.com system ID, not something derived
     # from the username - this is what prevents a user from accidentally
