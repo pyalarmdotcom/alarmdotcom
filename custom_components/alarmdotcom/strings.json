@@ -41,6 +41,7 @@
             "invalid_otp": "Invalid one-time password."
         },
         "abort": {
+            "wrong_account": "These credentials belong to a different Alarm.com system. The existing entry was left unchanged.",
             "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]",
             "must_enable_2fa": "Two-factor authentication must be enabled in order to log in with this provider."
         }

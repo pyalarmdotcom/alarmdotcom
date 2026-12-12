@@ -368,8 +368,9 @@ async def test_resend_code_does_not_submit_otp(
     assert "new code" in result["description_placeholders"]["resend_status"]
     assert mock_bridge.auth_controller.request_otp.await_count == 2
     mock_bridge.auth_controller.submit_otp.assert_not_awaited()
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_OTP: "123456"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_OTP: " 012345 "})
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    assert mock_bridge.auth_controller.submit_otp.await_args.kwargs["code"] == "012345"
 
 
 async def test_resend_failure_remains_on_code_form(hass, mock_bridge_class, mock_bridge):
@@ -417,3 +418,19 @@ async def test_camera_transport_option_is_offered_and_persisted(hass: HomeAssist
     assert result["data"]["camera_stream_transport"] == "janus"
     assert result["data"]["ignore_mixed_analytics"] is True
     assert result["data"]["camera_on_demand"] is True
+
+
+@pytest.mark.parametrize("system_id", ["12345", "other"])
+async def test_reconfigure_preserves_system(hass, mock_bridge_class, mock_bridge, system_id):
+    """Only credentials for the same system may replace the stored credentials."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=system_id, data={**VALID_CREDS, CONF_PROVIDER: PROVIDER_TELUS})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**VALID_CREDS, CONF_PASSWORD: "replacement"},
+    )
+    assert result["reason"] == ("reconfigure_successful" if system_id == "12345" else "wrong_account")
+    assert entry.data[CONF_PROVIDER] == PROVIDER_TELUS
+    assert entry.data[CONF_PASSWORD] == ("replacement" if system_id == "12345" else VALID_CREDS[CONF_PASSWORD])

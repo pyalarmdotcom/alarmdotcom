@@ -2,6 +2,7 @@
     "config": {
         "abort": {
             "must_enable_2fa": "Two-factor authentication must be enabled in order to log in with this provider.",
+            "wrong_account": "These credentials belong to a different Alarm.com system. The existing entry was left unchanged.",
             "reauth_successful": "Re-authentication was successful",
             "no_otp_options": "No valid multi-factor authentication methods were found for this account.",
             "otp_method_lost": "The selected verification method is no longer valid. Please try again."

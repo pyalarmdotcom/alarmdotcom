@@ -95,7 +95,7 @@ async def async_setup_entry(
                 for camera in cameras
             }
             camera_ids.update(camera_names)
-            camera_discovery_complete = True
+            camera_discovery_complete = getattr(session, "camera_inventory_complete", True) is not False
         except Exception as err:
             # A transient discovery error must not delete existing detection entities.
             # Do not log the exception text, which may contain account data.

@@ -236,9 +236,9 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             selected_name = user_input[CONF_OTP_METHOD]
-            self.otp_method = getattr(pyadc.OtpType, selected_name.lower(), None)
+            self.otp_method = next((method for method in enabled_methods if method.name == selected_name), None)
 
-            if not self.otp_method:
+            if self.otp_method is None:
                 errors["base"] = "invalid_otp_method"
             else:
                 try:
@@ -251,6 +251,7 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 except (
                     TimeoutError,
                     aiohttp.ClientError,
+                    pyadc.ServiceUnavailable,
                     pyadc.UnexpectedResponse,
                     pyadc.NotAuthorized,
                 ):
@@ -297,7 +298,7 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         can_resend = self.otp_method in (pyadc.OtpType.sms, pyadc.OtpType.email)
 
         if user_input is not None:
-            if not self.otp_method:
+            if self.otp_method is None:
                 return self.async_abort(reason="otp_method_lost")
 
             try:
@@ -307,7 +308,7 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     async with self._setup_stage("verification code resend"):
                         await self.bridge.auth_controller.request_otp(self.otp_method)
                     resend_status = "A new code was requested. Enter the code when it arrives."
-                elif code := user_input.get(CONF_OTP):
+                elif code := (user_input.get(CONF_OTP) or "").strip():
                     async with self._setup_stage("verification code validation"):
                         mfa_cookie = await self.bridge.auth_controller.submit_otp(
                             method=self.otp_method,
@@ -383,6 +384,8 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         except Exception:
             return await self.async_step_user(setup_error="unknown")
 
+        if self._existing_entry and self._existing_entry.unique_id not in (None, system_id):
+            return self.async_abort(reason="wrong_account")
         await self.async_set_unique_id(system_id)
 
         self._config_title = (
@@ -420,6 +423,13 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             data=self.config,
             options=CONF_OPTIONS_DEFAULT,
         )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Refresh credentials in place using the entry's current provider."""
+        self._existing_entry = self._get_reconfigure_entry()
+        return await self.async_step_user(user_input)
 
     async def async_step_reauth(
         self, user_input: dict[str, Any] | None = None

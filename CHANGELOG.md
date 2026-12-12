@@ -8,6 +8,12 @@
 
 ---
 
+## 2026.12.13b1 (beta)
+
+- Share camera session recovery (thanks @Wheemer for #217) and handle empty video responses.
+- Correct panel motion events, add credential reconfiguration and improve verification code handling.
+- [Testing instructions, credit and limitations](release-notes/2026.12.13b1.md)
+
 ## 2026.12.13b0 (beta)
 
 - Improve camera transport selection and add optional controls for scheduled token requests and mixed analytics.
