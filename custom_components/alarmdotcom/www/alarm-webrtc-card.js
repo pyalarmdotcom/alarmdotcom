@@ -48,6 +48,7 @@ class AlarmWebRTCCard extends HTMLElement {
     this._stableTimer = null;
     this._retryWindow = [];
     this._wasRemoved = false;
+    this._remoteCandidates = new WeakMap();
     this.pc = null;
     this.ws = null;
     this.remoteId = null;
@@ -434,6 +435,36 @@ class AlarmWebRTCCard extends HTMLElement {
     }
   }
 
+  async _addRemoteCandidate(pc, candidate, generation) {
+    if (generation !== this._streamGeneration || pc !== this.pc) return;
+    // Janus can trickle before its offer. Browsers reject those candidates
+    // until setRemoteDescription completes; retain them for this peer only.
+    const value = candidate?.completed ? null : candidate;
+    if (!pc.remoteDescription) {
+      const pending = this._remoteCandidates.get(pc) || [];
+      pending.push(value);
+      this._remoteCandidates.set(pc, pending);
+      return;
+    }
+    await pc.addIceCandidate(value);
+  }
+
+  async _setRemoteDescription(pc, description, generation) {
+    await pc.setRemoteDescription(description);
+    if (generation !== this._streamGeneration || pc !== this.pc) return;
+    const pending = this._remoteCandidates.get(pc) || [];
+    this._remoteCandidates.delete(pc);
+    for (const candidate of pending) {
+      if (generation !== this._streamGeneration || pc !== this.pc) return;
+      try {
+        await pc.addIceCandidate(candidate);
+      } catch {
+        // One unusable candidate must not discard other viable routes.
+        this._log("Queued ICE candidate rejected");
+      }
+    }
+  }
+
   async _startLegacy(config) {
     const generation = this._streamGeneration;
     const pc = new RTCPeerConnection({
@@ -525,7 +556,7 @@ class AlarmWebRTCCard extends HTMLElement {
           };
         }
 
-        await pc.setRemoteDescription(remoteOffer);
+        await this._setRemoteDescription(pc, remoteOffer, generation);
         if (generation !== this._streamGeneration) return;
         const answer = await pc.createAnswer();
         if (generation !== this._streamGeneration) return;
@@ -560,7 +591,7 @@ class AlarmWebRTCCard extends HTMLElement {
 
       if (data.ice) {
         try {
-          await pc.addIceCandidate(data.ice);
+          await this._addRemoteCandidate(pc, data.ice, generation);
         if (generation !== this._streamGeneration) return;
         } catch (e) {
           this._log("Failed to add ICE candidate", e);
@@ -860,7 +891,7 @@ class AlarmWebRTCCard extends HTMLElement {
           remoteJsep = { type: remoteJsep.type, sdp: this._patchAppleOfferSdp(remoteJsep.sdp) };
         }
 
-        await pc.setRemoteDescription(remoteJsep);
+        await this._setRemoteDescription(pc, remoteJsep, generation);
         if (generation !== this._streamGeneration) return;
 
         const answer = await pc.createAnswer();
@@ -880,7 +911,7 @@ class AlarmWebRTCCard extends HTMLElement {
 
       if (msg.candidate) {
         try {
-          await pc.addIceCandidate(msg.candidate);
+          await this._addRemoteCandidate(pc, msg.candidate, generation);
         if (generation !== this._streamGeneration) return;
         } catch (err) {
           this._log("Failed to add Janus candidate", err);

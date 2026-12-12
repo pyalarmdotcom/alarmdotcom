@@ -13,7 +13,7 @@ QUALITY_TYPE = "video/videoSources/webrtcStreamQualityMessage"
 
 async def stream_config(attributes, included, **kwargs):
     """Parse a synthetic API response without making a network request."""
-    session = object.__new__(AlarmCameraSession)
+    session = AlarmCameraSession("test-user", session=MagicMock())
     response = MagicMock()
     response.json = AsyncMock(return_value={"data": {"attributes": attributes}, "included": included})
     session.get = AsyncMock(return_value=response)

@@ -47,6 +47,8 @@ class Meta(JsonApiBaseElement):
     This meta-information can be used to include any additional information that does not fit within the standard JSON:API specification fields.
     """
 
+    count: int | str | None = None
+
 
 @dataclass
 class Link(JsonApiBaseElement):

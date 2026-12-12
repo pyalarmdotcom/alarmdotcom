@@ -94,4 +94,4 @@ def test_attaches_to_the_system_device() -> None:
 
     sensor = AdcBatterySummarySensor(hub=hub, level=BatteryLevel.LOW, name="Low Battery Count")
 
-    assert sensor.device_info == {"identifiers": {(DOMAIN, "system-1")}}
+    assert sensor.device_info.as_dict() == {"identifiers": {(DOMAIN, "system-1")}}

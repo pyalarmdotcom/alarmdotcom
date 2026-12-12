@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -86,12 +86,28 @@ async def async_setup_entry(
         AdcRecentActivitySensor(hub=hub, activity_feed_tracker=activity_feed_tracker),
     ]
 
-    all_entities = [*entities, *battery_summary_entities, *auto_off_summary_entities, *activity_feed_entities]
+    water_meter_entities: list[AdcWaterMeterSensorEntity] = [
+        AdcWaterMeterSensorEntity(hub=hub, resource_id=meter.id, description=description)
+        for meter in hub.api.water_meters
+        for description in WATER_METER_SENSOR_DESCRIPTIONS
+    ]
+
+    all_entities = [
+        *entities,
+        *water_meter_entities,
+        *battery_summary_entities,
+        *auto_off_summary_entities,
+        *activity_feed_entities,
+    ]
     async_add_entities(all_entities)
 
     current_entity_ids = {entity.entity_id for entity in all_entities}
     current_unique_ids = {uid for uid in (entity.unique_id for entity in all_entities) if uid is not None}
-    await cleanup_orphaned_entities_and_devices(hass, config_entry, current_entity_ids, current_unique_ids, "sensor")
+    # A missing meter on a transiently incomplete inventory is not proof it was removed.
+    await cleanup_orphaned_entities_and_devices(
+        hass, config_entry, current_entity_ids, current_unique_ids, "sensor",
+        preserve_unique_id_suffixes=("_water_usage_today", "_average_daily_water_usage", "_water_issues_count"),
+    )
 
 
 @callback
@@ -151,7 +167,7 @@ class AdcSensorEntityDescription(
 ):
     """Base Alarm.com sensor entity description."""
 
-    native_value_fn: Callable[[AlarmHub, str], str | int | None]
+    native_value_fn: Callable[[AlarmHub, str], str | int | float | None]
     """Return the sensor native value."""
 
 
@@ -326,6 +342,117 @@ class AdcActiveAutoOffTimersSensor(SensorEntity):
 
         self._recompute()
         self.async_write_ha_state()
+
+
+@dataclass(frozen=True, kw_only=True)
+class AdcWaterMeterSensorEntityDescription(SensorEntityDescription):
+    """Alarm.com water meter sensor entity description."""
+
+    native_value_fn: Callable[[pyadc.water_meter.WaterMeter], int | float | None]
+    volume_device_class: SensorDeviceClass | None = None
+
+
+WATER_METER_SENSOR_DESCRIPTIONS: tuple[AdcWaterMeterSensorEntityDescription, ...] = (
+    AdcWaterMeterSensorEntityDescription(
+        key="water_usage_today",
+        name="Water Usage Today",
+        volume_device_class=SensorDeviceClass.WATER,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_value_fn=lambda meter: meter.attributes.water_usage_today,
+    ),
+    AdcWaterMeterSensorEntityDescription(
+        key="average_daily_water_usage",
+        name="Average Daily Water Usage",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:water",
+        native_value_fn=lambda meter: meter.attributes.average_daily_water_usage,
+    ),
+    AdcWaterMeterSensorEntityDescription(
+        key="water_issues_count",
+        name="Water Issues",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:water-alert",
+        native_value_fn=lambda meter: meter.attributes.water_issues_count,
+    ),
+)
+
+
+class AdcWaterMeterSensorEntity(SensorEntity):
+    """Alarm.com water meter sensor entity supporting standalone and shared-ID meters."""
+
+    entity_description: AdcWaterMeterSensorEntityDescription
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        hub: AlarmHub,
+        resource_id: str,
+        description: AdcWaterMeterSensorEntityDescription,
+    ) -> None:
+        """Initialize the water meter sensor."""
+        self.hub = hub
+        self.resource_id = resource_id
+        self.entity_description = description
+        self._removal_requested = False
+
+        meter = hub.api.water_meters.get(resource_id)
+        name = meter.name if meter is not None else resource_id
+        self._attr_unique_id = f"{resource_id}_{description.key}"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, resource_id)}, name=name)
+        self._refresh_from_meter()
+
+    @callback
+    def _refresh_from_meter(self) -> None:
+        """Refresh state, availability, and unit from the WaterMeter resource."""
+        meter = self.hub.api.water_meters.get(self.resource_id)
+        self._attr_available = self.hub.available and meter is not None
+        if meter is None:
+            self._attr_native_value = None
+            return
+
+        self._attr_native_value = self.entity_description.native_value_fn(meter)
+        if self.entity_description.key in ("water_usage_today", "average_daily_water_usage"):
+            if meter.attributes.volume_unit == pyadc.water_meter.WaterVolumeUnit.GALLONS:
+                self._attr_native_unit_of_measurement = UnitOfVolume.GALLONS
+                self._attr_device_class = self.entity_description.volume_device_class
+            else:
+                self._attr_native_unit_of_measurement = None
+                self._attr_device_class = None
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to updates for this resource ID."""
+        self.async_on_remove(self.hub.api.subscribe(self._event_handler, self.resource_id))
+
+    @callback
+    def _event_handler(self, message: pyadc.EventBrokerMessage) -> None:
+        """Handle resource events scoped strictly to WaterMeter resources."""
+        if message.topic == pyadc.EventBrokerTopic.CONNECTION_EVENT:
+            self._refresh_from_meter()
+            self.async_write_ha_state()
+            return
+
+        if (
+            isinstance(message, pyadc.ResourceEventMessage)
+            and message.resource is not None
+            and not isinstance(message.resource, pyadc.water_meter.WaterMeter)
+        ):
+            return
+
+        if message.topic in (
+            pyadc.EventBrokerTopic.RESOURCE_ADDED,
+            pyadc.EventBrokerTopic.RESOURCE_UPDATED,
+        ):
+            self._refresh_from_meter()
+            self.async_write_ha_state()
+        elif (
+            message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED
+            and self.hub.api.water_meters.get(self.resource_id) is None
+            and not self._removal_requested
+        ):
+            self._removal_requested = True
+            self.hass.async_create_task(self.async_remove(force_remove=True))
 
 
 class AdcRecentActivitySensor(SensorEntity):

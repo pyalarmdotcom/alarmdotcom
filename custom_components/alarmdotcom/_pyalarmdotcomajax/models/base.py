@@ -28,6 +28,7 @@ class ResourceType(StrEnum):
     SENSOR = "devices/sensor"
     SYSTEM = "systems/system"
     THERMOSTAT = "devices/thermostat"
+    WATER_METER = "devices/water-meter"
     WATER_SENSOR = "devices/water-sensor"
     SWITCH = "devices/switch"
     WATER_VALVE = "devices/water-valve"
@@ -60,7 +61,6 @@ class ResourceType(StrEnum):
     # SMART_CHIME = "devices/smart-chime-device"
     # SUMP_PUMP = "devices/sump-pump"
     # VALVE_SWITCH = "valve-switch"
-    # WATER_METER = "devices/water-meter"
     # X10_LIGHT = "devices/x10-light"
 
     @classmethod

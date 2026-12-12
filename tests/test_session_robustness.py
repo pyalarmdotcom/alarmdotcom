@@ -20,12 +20,13 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Callable
+from http.cookies import SimpleCookie
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
-from _pyalarmdotcomajax import AlarmBridge
+from _pyalarmdotcomajax import AlarmBridge, _LOGIN_IN_PROGRESS
 from _pyalarmdotcomajax.const import ResponseTypes
 from _pyalarmdotcomajax.controllers import auth as auth_mod
 from _pyalarmdotcomajax.exceptions import (
@@ -35,11 +36,12 @@ from _pyalarmdotcomajax.exceptions import (
     ServiceUnavailable,
 )
 from _pyalarmdotcomajax.models.auth import OtpType
+from _pyalarmdotcomajax.models.user import IdentityAttributes
 from _pyalarmdotcomajax.websocket import client as ws_client
 from _pyalarmdotcomajax.websocket.client import WebSocketClient, WebSocketState
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.alarmdotcom.hub import AlarmHub
 
@@ -173,6 +175,31 @@ async def test_otp_required_during_a_repair_is_raised_as_such() -> None:
 
     with pytest.raises(OtpRequired):
         await bridge.get("websockets/token", None, mini_response=True)
+
+
+async def test_telus_login_uses_provider_verification() -> None:
+    """Only the selected provider handles credentials and verification."""
+    bridge = AlarmBridge("user", "pw", telus=True)
+    auth = bridge.auth_controller
+    authorize = AsyncMock(return_value=auth_mod.TELUS_AUTHORIZATION)
+    submit = AsyncMock()
+    initialize = AsyncMock()
+    legacy = AsyncMock()
+    with (
+        patch.object(auth, "_telus_authorization_url", authorize),
+        patch.object(auth, "_submit_telus_credentials", submit),
+        patch.object(auth, "_initialize_account", initialize),
+        patch.object(auth, "_login_preload", legacy),
+        patch.object(auth, "_login_otp_discovery", legacy),
+    ):
+        await bridge.login()
+
+    authorize.assert_awaited_once()
+    submit.assert_awaited_once_with(auth_mod.TELUS_AUTHORIZATION)
+    initialize.assert_awaited_once()
+    legacy.assert_not_awaited()
+    assert bridge.api_url == "https://smarthome-security.telus.com/web/api/"
+    assert AlarmBridge().api_url == "https://www.alarm.com/web/api/"
 
 
 @pytest.mark.parametrize(
@@ -332,3 +359,98 @@ async def test_a_network_error_during_setup_is_retried(hass: HomeAssistant) -> N
 
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("payload", [{}, {"application_session_properties": {}}])
+def test_identity_accepts_missing_session_preferences(payload: dict) -> None:
+    """Accounts without optional session fields can still finish login."""
+    identity = IdentityAttributes.from_dict(payload)
+
+    assert identity.application_session_properties.enable_keep_alive is True
+    assert identity.application_session_properties.inactivity_warning_timeout_ms is None
+
+
+async def test_identity_timeout_tries_upstream_then_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled identity request must leave time to try the alternate URL."""
+    bridge = AlarmBridge()
+    request = AsyncMock(side_effect=[TimeoutError(), MagicMock()])
+    monkeypatch.setattr(bridge, "request", request)
+    token = _LOGIN_IN_PROGRESS.set(True)
+    try:
+        await bridge.get(bridge.auth_controller._identities._resource_url_override or "identities", None)
+    finally:
+        _LOGIN_IN_PROGRESS.reset(token)
+
+    assert [call.kwargs["url"] for call in request.await_args_list] == [
+        "https://www.alarm.com//web/api/identities/",
+        "https://www.alarm.com/web/api/identities/",
+    ]
+
+
+async def test_sign_in_uses_original_request_headers_and_cookie_scope() -> None:
+    """Exercise the HTTP wrapper with the original login sequence and a trusted-device cookie."""
+    mfa_cookie = "test-mfa-cookie"
+    bridge = AlarmBridge("test-user", "test-password", mfa_token=mfa_cookie)
+    fields = (
+        auth_mod.VIEWSTATE_FIELD,
+        auth_mod.VIEWSTATEGENERATOR_FIELD,
+        auth_mod.EVENTVALIDATION_FIELD,
+        auth_mod.PREVIOUSPAGE_FIELD,
+    )
+    html = "".join(f'<input id="{field}" value="test-value">' for field in fields)
+    session = MagicMock()
+    session.cookie_jar = []
+
+    @contextlib.asynccontextmanager
+    async def respond(method: str, url: str, **_kwargs: Any) -> Any:
+        body = html if url.endswith("/login") else '{"data":[]}'
+        response = FakeResp(body)
+        response.request_info = MagicMock()
+        response.request_info.method = method
+        response.url = url
+        response.cookies = SimpleCookie()
+        if method == "post":
+            response.cookies["afg"] = "test-afg"
+        yield response
+
+    session.request.side_effect = respond
+    bridge._websession = session
+    token = _LOGIN_IN_PROGRESS.set(True)
+    try:
+        login_info = await bridge.auth_controller._login_preload()
+        await bridge.auth_controller._login_submit_credentials(login_info)
+        await bridge.get("identities/", None)
+    finally:
+        _LOGIN_IN_PROGRESS.reset(token)
+
+    preload, credentials, identity = session.request.call_args_list
+    assert preload.args == ("get", "https://www.alarm.com/login")
+    assert preload.kwargs == {}
+    assert credentials.args == ("post", "https://www.alarm.com/web/Default.aspx")
+    assert "headers" not in credentials.kwargs
+    assert credentials.kwargs["cookies"] == {"twoFactorAuthenticationId": mfa_cookie}
+    assert credentials.kwargs["data"]["txtPassword"] == "test-password"
+    assert identity.args == ("get", "https://www.alarm.com//web/api/identities/")
+    assert identity.kwargs == {
+        "headers": {
+            "Accept": "application/vnd.api+json",
+            "User-Agent": "pyalarmdotcomajax/0.5.13",
+            "Referrer": "https://www.alarm.com/web/system/home",
+            "ajaxrequestuniquekey": "test-afg",
+        },
+    }
+
+
+async def test_sign_in_read_does_not_retry_auth_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An authentication rejection should surface immediately."""
+    bridge = AlarmBridge()
+    request = AsyncMock(side_effect=AuthenticationFailed("rejected"))
+    monkeypatch.setattr(bridge, "request", request)
+    token = _LOGIN_IN_PROGRESS.set(True)
+    try:
+        with pytest.raises(AuthenticationFailed):
+            await bridge.get("identities/", None)
+    finally:
+        _LOGIN_IN_PROGRESS.reset(token)
+
+    request.assert_awaited_once()

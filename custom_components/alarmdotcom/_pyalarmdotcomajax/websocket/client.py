@@ -13,7 +13,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, Literal, NoReturn
 
 import aiohttp
-from _pyalarmdotcomajax.const import API_URL_BASE
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBrokerMessage, EventBrokerTopic
 from _pyalarmdotcomajax.exceptions import (
     AuthenticationFailed,
@@ -378,7 +377,8 @@ class WebSocketClient:
             event_type = int(fields.get("eventtype", -1))
         except (TypeError, ValueError):
             return False
-        if event_type not in (163, 71, 210):
+        # Doorbell press 136 is confirmed on ADC-VDB750. Do not publish unrelated events.
+        if event_type not in (163, 71, 210, 136):
             return False
         unit = fields.get("unitid")
         device = fields.get("deviceid")
@@ -550,7 +550,7 @@ class WebSocketClient:
 
         log.info("Reloading session context.")
 
-        url = f"{API_URL_BASE}identities/{self._bridge.auth_controller.profile_id}/reloadContext"
+        url = f"{self._bridge.api_url}identities/{self._bridge.auth_controller.profile_id}/reloadContext"
         payload = {"included": [], "meta": {"transformer_version": "1.1"}}
 
         async with self._bridge.create_request("post", url, json=payload, raise_for_status=True) as rsp:

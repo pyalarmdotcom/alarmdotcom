@@ -83,4 +83,4 @@ async def test_sensor_attaches_to_the_system_device(hass, tracker: ActivityFeedT
     """The sensor attaches to the account's System device, matching the other summary sensors."""
     sensor = AdcRecentActivitySensor(hub=tracker.hub, activity_feed_tracker=tracker)
 
-    assert sensor.device_info == {"identifiers": {(DOMAIN, "system-1")}}
+    assert sensor.device_info.as_dict() == {"identifiers": {(DOMAIN, "system-1")}}

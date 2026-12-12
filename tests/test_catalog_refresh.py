@@ -317,3 +317,24 @@ async def test_missing_device_requires_three_consecutive_polls():
     await catalog._refresh()
     await _settle()
     assert SENSOR_ID not in sensors
+
+
+async def test_identical_refresh_supersedes_pending_contact_pulse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fresh open snapshot wins even when its parsed attributes are identical."""
+    monkeypatch.setattr("_pyalarmdotcomajax.controllers.sensors.OPENED_CLOSED_PULSE_S", 0.02)
+    bridge = FakeBridge()
+    bridge.request_reconcile = MagicMock()  # type: ignore[attr-defined]
+    catalog = DeviceCatalogController(bridge)  # type: ignore[arg-type]
+    sensors = SensorController(bridge, catalog)  # type: ignore[arg-type]
+    await catalog.initialize([SYSTEM_ID])
+    await sensors.initialize()
+    await _settle()
+    await sensors._base_handle_event(_ws_event(100, "open"))
+    opened = sensors[SENSOR_ID].api_resource
+    assert sensors[SENSOR_ID].attributes.state == SensorState.OPEN
+
+    fresh = copy.deepcopy(opened)
+    await sensors._refresh(pre_fetched=[fresh])
+    assert sensors[SENSOR_ID].api_resource is fresh
+    await asyncio.sleep(0.04)
+    assert sensors[SENSOR_ID].attributes.state == SensorState.OPEN

@@ -11,7 +11,7 @@ from _pyalarmdotcomajax.websocket.client import WebSocketClient
 from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_COLOR_TEMP_KELVIN, ATTR_RGB_COLOR, ColorMode
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.alarmdotcom  # noqa: F401
 from custom_components.alarmdotcom import camera_detection
@@ -50,7 +50,7 @@ def test_camera_analytics_debug_excludes_private_event_fields(caplog):
         camera_detection.log_camera_detection(DeviceActivityMessage(
             id="123-45", event_type=71,
             extra="cnff=Human%2CVehicle%2Cunknown-private-value&token=private-token",
-        ))
+        ), sources={"123-45": 2})
         camera_detection.log_camera_detection(DeviceActivityMessage(
             id="123-45", event_type=210, extra="category=99999",
         ))
@@ -58,7 +58,7 @@ def test_camera_analytics_debug_excludes_private_event_fields(caplog):
             id="123-45", event_type=163, extra="token=scene-secret",
         ))
     assert caplog.messages == [
-        "Camera analytics event type=71 classifications=person, vehicle",
+        "Camera analytics event type=71 classifications=person, vehicle source=2",
         "Camera analytics event type=210 classifications=none",
     ]
 

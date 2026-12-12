@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import time
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -15,6 +16,7 @@ from _pyalarmdotcomajax.controllers.users import (
 from _pyalarmdotcomajax.exceptions import (
     AuthenticationFailed,
     MustConfigureMfa,
+    NotAuthorized,
     OtpRequired,
     ServiceUnavailable,
     UnexpectedResponse,
@@ -27,6 +29,7 @@ from _pyalarmdotcomajax.models.jsonapi import Resource
 from _pyalarmdotcomajax.util import resources_pretty, resources_raw
 from bs4 import BeautifulSoup
 from rich.console import Group
+from yarl import URL
 
 if TYPE_CHECKING:
     from _pyalarmdotcomajax import AlarmBridge
@@ -35,6 +38,12 @@ VIEWSTATE_FIELD = "__VIEWSTATE"
 VIEWSTATEGENERATOR_FIELD = "__VIEWSTATEGENERATOR"
 EVENTVALIDATION_FIELD = "__EVENTVALIDATION"
 PREVIOUSPAGE_FIELD = "__PREVIOUSPAGE"
+
+TELUS_LOGIN_PAGE = URL("https://www.telus.com/smarthome-login-v2/login")
+TELUS_GATEWAY = URL("https://auth-gateway.telus.com")
+TELUS_PASSWORD_FLOW = TELUS_GATEWAY / "v1/flows/smarthome_login_v1"
+TELUS_SESSION_CHECK = TELUS_GATEWAY / "v1/flows/login"
+TELUS_AUTHORIZATION = TELUS_GATEWAY / "as/authorization.oauth2"
 
 TWO_FACTOR_PATH = "engines/twoFactorAuthentication/twoFactorAuthentications"
 
@@ -68,6 +77,7 @@ class AuthenticationController:
     ) -> None:
         """Initialize authentication controller."""
         self._bridge = bridge
+        self.login_step = "checking credentials"
 
         # Credentials
         # We allow these to be set after initialization so that we can use an instantiated (but not initialized)
@@ -109,7 +119,9 @@ class AuthenticationController:
     def dealer(self) -> str | None:
         """The name of the Alarm.com provider."""
 
-        return self._dealers.items[0].attributes.name or "Alarm.com"
+        if self._dealers.items:
+            return self._dealers.items[0].attributes.name or "Alarm.com"
+        return "Alarm.com"
 
     @property
     def user_email(self) -> str | None:
@@ -130,7 +142,10 @@ class AuthenticationController:
     def keep_alive_url(self) -> str | None:
         """URL for keep-alive requests, if keep alive is enabled."""
 
-        return self._identities.items[0].attributes.application_session_properties.keep_alive_url
+        return (
+            self._identities.items[0].attributes.application_session_properties.keep_alive_url
+            or "/web/KeepAlive.aspx"
+        )
 
     @property
     def use_celsius(self) -> bool:
@@ -158,6 +173,32 @@ class AuthenticationController:
             else True
         )
 
+    @property
+    def login_step(self) -> str:
+        """The sign-in step currently running."""
+
+        return self._login_step
+
+    @login_step.setter
+    def login_step(self, step: str) -> None:
+        now = time.monotonic()
+        if step == "checking credentials":
+            self._step_log = []
+        self._step_log.append((step, now))
+        self._login_step = step
+
+    def login_step_timings(self) -> str:
+        """Elapsed seconds per sign-in step, safe to log (no account data)."""
+
+        log_ = getattr(self, "_step_log", [])
+        now = time.monotonic()
+        parts = []
+        for i, (step, started) in enumerate(log_):
+            ended = log_[i + 1][1] if i + 1 < len(log_) else now
+            if step not in ("checking credentials", "signed in"):
+                parts.append(f"{step} {ended - started:.1f}s")
+        return ", ".join(parts)
+
     def set_credentials(self, username: str, password: str, mfa_cookie: str | None = None) -> None:
         """Set the user's credentials."""
 
@@ -178,21 +219,29 @@ class AuthenticationController:
         """
         log.debug("Logging in to Alarm.com")
 
+        self.login_step = "checking credentials"
         if "" in [self._username, self._password]:
             raise AuthenticationFailed("Username and password are required.")
 
         self._bridge.ajax_key = None
+        if getattr(self._bridge, "telus", False) is True:
+            await self._submit_telus_credentials(await self._telus_authorization_url())
+            await self._initialize_account()
+            self.login_step = "signed in"
+            return
 
         #
         # Step 1: Get login page and cookies
         #
 
+        self.login_step = "loading login page"
         login_info = await self._login_preload()
 
         #
         # Step 2: Log in and save first anti-forgery key
         #
 
+        self.login_step = "submitting credentials"
         await self._login_submit_credentials(login_info)
 
         log.debug("Logged in to Alarm.com.")
@@ -204,6 +253,9 @@ class AuthenticationController:
         log.debug("Checking MFA requirements.")
 
         await self._login_otp_discovery()
+
+        # Close the last step's timer so time spent after sign-in is not reported as a sign-in step.
+        self.login_step = "signed in"
 
     ###################
     # LOGIN FUNCTIONS #
@@ -218,8 +270,8 @@ class AuthenticationController:
                 # Load login page once and grab hidden fields and cookies
                 async with self._bridge.create_request(
                     method="get",
-                    accept_types=const.ResponseTypes.HTML,
-                    use_ajax_key=False,
+                    use_default_headers=False,
+                    use_mfa_cookie=False,
                     url=f"{const.URL_BASE}login",
                 ) as resp:
                     resp.raise_for_status()
@@ -238,14 +290,16 @@ class AuthenticationController:
 
             # Only retry for connection/server errors. No expectation of being logged in here, so we don't need to
             # single out authentication errors.
-            except (TimeoutError, aiohttp.ClientResponseError) as err:
+            except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientResponseError) as err:
+                if isinstance(err, aiohttp.ClientResponseError) and err.status < 500 and err.status != 408:
+                    raise UnexpectedResponse from err
                 if retries == const.REQUEST_RETRY_LIMIT:
                     raise ServiceUnavailable from err
 
                 retries += 1
                 continue
 
-            except (AttributeError, IndexError, Exception) as err:
+            except Exception as err:
                 raise UnexpectedResponse from err
 
     async def _login_submit_credentials(self, login_info: dict[str, str]) -> None:
@@ -257,8 +311,7 @@ class AuthenticationController:
                 # login and grab ajax key
                 async with self._bridge.create_request(
                     method="post",
-                    accept_types=const.ResponseTypes.FORM,
-                    use_ajax_key=True,
+                    use_default_headers=False,
                     url=f"{const.URL_BASE}web/Default.aspx",
                     data={
                         "ctl00$ContentPlaceHolder1$loginform$txtUserName": self._username,
@@ -304,24 +357,111 @@ class AuthenticationController:
             except Exception as err:
                 raise UnexpectedResponse from err
 
-    async def _login_otp_discovery(self) -> None:
-        """Step 3 of login process. Determine whether OTP is required."""
+    async def _telus_authorization_url(self) -> URL | None:
+        """Start TELUS portal sign-in and read its authorization redirect."""
+        async with self._bridge.create_request(
+            "get", f"{const.TELUS_URL_BASE}web/Default.aspx", const.ResponseTypes.HTML, use_ajax_key=False
+        ) as response:
+            response.raise_for_status()
+            if self._is_portal_dashboard(response.url):
+                return None
+            if response.url.with_query(None) != TELUS_LOGIN_PAGE:
+                raise UnexpectedResponse("Unexpected My TELUS login page.")
+            authorize = URL(response.url.query.get("goto", ""))
+            callback = URL(authorize.query.get("redirect_uri", ""))
+            if (
+                authorize.with_query(None) != TELUS_AUTHORIZATION
+                or callback.with_query(None) != URL(const.TELUS_URL_BASE) / "web/api/TokenSso.ashx"
+            ):
+                raise UnexpectedResponse("Unexpected My TELUS authorization redirect.")
+            return authorize
 
-        # User ID required to check OTP status
-        await asyncio.gather(
-            self._identities.initialize(),
-            self._profiles.initialize(),
-            self._dealers.initialize(),
+    async def _submit_telus_credentials(self, authorize: URL | None) -> None:
+        """Sign in with My TELUS and let the portal establish its own session."""
+        if authorize is None:
+            return
+
+        async with self._bridge.create_request(
+            "post",
+            str(TELUS_PASSWORD_FLOW),
+            const.ResponseTypes.JSON,
+            use_ajax_key=False,
+            allow_redirects=False,
+            headers={"Origin": str(TELUS_LOGIN_PAGE.origin()), "Referer": str(TELUS_LOGIN_PAGE)},
+            json={"authdomain": "telus", "loginid": self._username, "password": self._password},
+        ) as response:
+            if response.status in (400, 401, 403, 423):
+                raise AuthenticationFailed("My TELUS rejected the password sign-in.")
+            if response.status == 429 or response.status >= 500:
+                raise ServiceUnavailable("My TELUS sign-in is unavailable.")
+            if not 200 <= response.status < 300:
+                raise UnexpectedResponse("Unexpected response from My TELUS password sign-in.")
+
+        async with self._bridge.create_request(
+            "post",
+            str(TELUS_SESSION_CHECK),
+            const.ResponseTypes.JSON,
+            use_ajax_key=False,
+            allow_redirects=False,
+            headers={"Origin": str(TELUS_LOGIN_PAGE.origin()), "Referer": str(TELUS_LOGIN_PAGE)},
+            params={"acr": authorize.query.get("acr_values", "ci-loa2-smarthome")},
+            skip_auto_headers={"Content-Type"},
+        ) as response:
+            if response.status in (400, 401, 403):
+                raise AuthenticationFailed("My TELUS requires additional verification.")
+            if response.status == 429 or response.status >= 500:
+                raise ServiceUnavailable("My TELUS session verification is unavailable.")
+            if not 200 <= response.status < 300:
+                raise UnexpectedResponse(
+                    f"My TELUS session verification returned HTTP {response.status} "
+                    f"({response.content_type})."
+                )
+
+        async with self._bridge.create_request(
+            "get", str(authorize), const.ResponseTypes.HTML, use_ajax_key=False
+        ) as response:
+            if response.status == 429 or response.status >= 500:
+                raise ServiceUnavailable("TELUS SmartHome Security is unavailable.")
+            if response.status != 200 or not self._is_portal_dashboard(response.url):
+                raise AuthenticationFailed("My TELUS did not establish a SmartHome Security session.")
+
+    @staticmethod
+    def _is_portal_dashboard(url: URL) -> bool:
+        """Check that the authorization flow finished at the TELUS dashboard."""
+        return url.origin() == URL(const.TELUS_URL_BASE).origin() and (
+            url.path == "/web/system" or url.path.startswith("/web/system/")
         )
+
+    async def _initialize_account(self) -> None:
+        """Load identities, profiles, and provider information."""
+        # User ID required to check OTP status
+        self.login_step = "looking up account identity"
+        # Sequential, like the upstream library's single identity read: a parallel profile read opens a second
+        # connection during sign-in, and on slow provider paths each new connection costs seconds (issue #157).
+        await self._identities.initialize()
 
         if not self._identities.items:
             raise UnexpectedResponse("No identities found.")
 
+        self.login_step = "looking up user profile"
+        await self._profiles.initialize()
+        await self._dealers.initialize()
+
+        self.login_step = "looking up dealer information"
         if dealer_id := self._identities.items[0].dealer_id:
-            log.debug(await self._dealers.add_target(dealer_id))
+            try:
+                # Dealer metadata is optional. Keep enough time for the required MFA check.
+                async with asyncio.timeout(5):
+                    await self._dealers.add_target(dealer_id)
+            except (TimeoutError, aiohttp.ClientError, ServiceUnavailable, UnexpectedResponse, NotAuthorized) as err:
+                log.debug("Alarm.com dealer lookup unavailable (%s).", type(err).__name__)
         else:
             log.error("No dealer ID found.")
 
+    async def _login_otp_discovery(self) -> None:
+        """Read the Alarm.com account's two-factor settings."""
+        await self._initialize_account()
+        self.login_step = "checking two-factor requirements"
         response = await self._bridge.get(path=TWO_FACTOR_PATH, id=self._identities.items[0].id)
 
         if not isinstance(response.data, Resource):

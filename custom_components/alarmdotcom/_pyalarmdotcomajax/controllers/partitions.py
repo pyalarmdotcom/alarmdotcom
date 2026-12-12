@@ -2,23 +2,28 @@
 
 # ruff: noqa: FBT002
 
+import asyncio
 import logging
+import time
+from copy import copy
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, Any
 
 import typer
 from _pyalarmdotcomajax.adc.util import Param_Id, cli_action
+from _pyalarmdotcomajax.const import ATTR_DESIRED_STATE, ATTR_STATE
 from _pyalarmdotcomajax.controllers.base import BaseController, device_controller
-from _pyalarmdotcomajax.exceptions import UnsupportedOperation
+from _pyalarmdotcomajax.exceptions import CommandRejected, UnsupportedOperation
 from _pyalarmdotcomajax.models.base import ResourceType
+from _pyalarmdotcomajax.models.jsonapi import Resource
 from _pyalarmdotcomajax.models.partition import (
     ExtendedArmingOptionItems,
     Partition,
     PartitionState,
 )
 from _pyalarmdotcomajax.websocket.client import SupportedResourceEvents
-from _pyalarmdotcomajax.websocket.messages import ResourceEventType
+from _pyalarmdotcomajax.websocket.messages import BaseWSMessage, EventWSMessage, ResourceEventType
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +69,14 @@ ARMING_OPTIONS_BODY = {
 }
 
 
+# A catalog response may lag a genuine panel event by several minutes (#576, #585).
+# An unresolved disagreement is unknown, not a claim that the panel stayed armed/disarmed.
+PARTITION_EVENT_CONFLICT_WINDOW_S = 240.0
+PARTITION_CONFLICT_RECHECK_S = 15.0
+TERMINAL_PARTITION_STATES = frozenset({
+    PartitionState.DISARMED, PartitionState.ARMED_STAY, PartitionState.ARMED_AWAY, PartitionState.ARMED_NIGHT,
+})
+
 # TODO: EventBrokerTopic.Alarm | EventBrokerTopic.PolicePanic:
 
 
@@ -80,6 +93,86 @@ class PartitionController(BaseController[Partition]):
         }
     )
     _supported_resource_events = SupportedResourceEvents(events=[*_event_state_map.keys()])
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Track actual partition events separately from general resource updates."""
+        super().__init__(*args, **kwargs)
+        self._recent_partition_events: dict[str, tuple[PartitionState, float]] = {}
+        self._state_rechecks: dict[str, asyncio.Task] = {}
+
+    async def _handle_event(self, adc_resource: Partition, message: BaseWSMessage) -> Partition:
+        """Apply a recognized WebSocket state immediately."""
+        if isinstance(message, EventWSMessage) and message.subtype in self._event_state_map:
+            state = self._event_state_map[message.subtype]
+            # Duplicate same-state events do not indefinitely extend the window.
+            if adc_resource.attributes.state != state or adc_resource.attributes.state_conflict:
+                self._recent_partition_events[adc_resource.id] = (state, time.monotonic())
+            adc_resource.api_resource.attributes["desired_state"] = state.value
+            adc_resource.api_resource.attributes["state_conflict"] = False
+            if task := self._state_rechecks.pop(adc_resource.id, None):
+                task.cancel()
+        return adc_resource
+
+    def _prepare_refresh_resource(self, resource: Resource, fetch_started: float | None) -> Resource:
+        """Report conflicting recent event/REST states as unknown and recheck."""
+        event = self._recent_partition_events.get(resource.id)
+        if event is None or self.get(resource.id) is None:
+            return resource
+        state, event_at = event
+        if time.monotonic() - event_at >= PARTITION_EVENT_CONFLICT_WINDOW_S:
+            self._recent_partition_events.pop(resource.id, None)
+            return resource
+        # Do not suppress alarm indicators, transitions, or an unknown report.
+        reported = PartitionState(resource.attributes.get(ATTR_STATE))
+        desired = PartitionState(resource.attributes.get("desired_state", resource.attributes.get(ATTR_DESIRED_STATE)))
+        if (
+            reported not in TERMINAL_PARTITION_STATES
+            or reported == state
+            or desired not in (reported, PartitionState.UNKNOWN)
+            or resource.attributes.get("has_active_alarm", resource.attributes.get("hasActiveAlarm"))
+            or resource.attributes.get("is_malfunctioning", resource.attributes.get("isMalfunctioning"))
+        ):
+            if task := self._state_rechecks.pop(resource.id, None):
+                task.cancel()
+            return resource
+        # Copy the shared API object so another controller cannot see the qualified state.
+        qualified = copy(resource)
+        qualified.attributes = {
+            **resource.attributes,
+            ATTR_STATE: PartitionState.UNKNOWN.value,
+            "desired_state": PartitionState.UNKNOWN.value,
+            ATTR_DESIRED_STATE: PartitionState.UNKNOWN.value,
+            "state_conflict": True,
+        }
+        if resource.id not in self._state_rechecks:
+            log.warning("Alarm.com panel event and refresh disagree; reporting unknown until rechecked.")
+            task = asyncio.create_task(self._recheck_state(resource.id))
+            self._state_rechecks[resource.id] = task
+        return qualified
+
+    async def _recheck_state(self, resource_id: str) -> None:
+        """Request a bounded-rate catalog recheck while a conflict persists."""
+        try:
+            await asyncio.sleep(PARTITION_CONFLICT_RECHECK_S)
+            self._request_reconcile("partition state disagreement")
+        finally:
+            # Do not remove a replacement task installed after cancellation.
+            if self._state_rechecks.get(resource_id) is asyncio.current_task():
+                self._state_rechecks.pop(resource_id, None)
+
+    def cancel_state_rechecks(self) -> None:
+        """Stop delayed checks when the bridge closes."""
+        for task in self._state_rechecks.values():
+            task.cancel()
+        self._state_rechecks.clear()
+        self._recent_partition_events.clear()
+
+    async def _unregister_resource(self, resource_id: str) -> None:
+        """Forget observations for a removed partition."""
+        self._recent_partition_events.pop(resource_id, None)
+        if task := self._state_rechecks.pop(resource_id, None):
+            task.cancel()
+        await super()._unregister_resource(resource_id)
 
     # Special handling of 422 status.
     # 422 sometimes occurs when forceBypass is True but there's nothing to bypass.
@@ -225,7 +318,9 @@ class PartitionController(BaseController[Partition]):
     ) -> None:
         """Change partition state."""
 
-        msg_body: dict[str, Any] = ARMING_OPTIONS_BODY.copy()
+        # Send only the options being turned on, as the upstream library does. Some panels answer an arming
+        # request that names an option they do not offer, even set to false, with 422 (issue #157).
+        msg_body: dict[str, Any] = {}
 
         extended_arming_options = extended_arming_options or []
 
@@ -256,7 +351,17 @@ class PartitionController(BaseController[Partition]):
         if not (command := STATE_COMMAND_MAP.get(state)):
             raise UnsupportedOperation(f"State {state} not implemented.")
 
-        await self._send_command(id, command.value, msg_body)
+        try:
+            await self._send_command(id, command.value, msg_body)
+        except CommandRejected:
+            # The original library meant to retry without forceBypass when Alarm.com declines a forced arm (422 is
+            # returned when there is nothing to bypass), but its raise_for_status=True fired before that code ran.
+            # Retry once, without the option, and only for that case.
+            if msg_body.get(ARMOPT_BYPASS_SENSORS) is not True:
+                raise
+            log.debug("Alarm.com declined %s with force bypass; retrying once without it.", command.value)
+            msg_body.pop(ARMOPT_BYPASS_SENSORS)
+            await self._send_command(id, command.value, msg_body)
 
     @cli_action()
     async def change_sensor_bypass(

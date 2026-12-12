@@ -9,7 +9,7 @@ fields from being redacted is a real, if quiet, security-relevant bug.
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.alarmdotcom import AlarmEntryData
 from custom_components.alarmdotcom.const import DOMAIN

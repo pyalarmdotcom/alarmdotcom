@@ -23,7 +23,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.alarmdotcom.button import _device_exists_in_registry
 from custom_components.alarmdotcom.const import DOMAIN
@@ -69,7 +69,7 @@ def test_parent_link_is_a_registry_id_not_an_identifier_tuple(hass: HomeAssistan
     parent = _register(hass, hub.config_entry.entry_id, "system-1")
     _managed(hub, "sensor-1", system_id="system-1")
 
-    info = device_info_fn(hub, "sensor-1", None)
+    info = device_info_fn(hub, "sensor-1", None).as_dict()
 
     assert "via_device" not in info, "via_device is removed in HA Core 2027.8"
     assert info["via_device_id"] == parent.id
@@ -81,7 +81,7 @@ def test_no_parent_link_when_the_parent_was_never_registered(hass: HomeAssistant
     """An unregistered parent must produce no link at all, not a dangling one."""
     _managed(hub, "sensor-1", system_id="system-1")
 
-    info = device_info_fn(hub, "sensor-1", None)
+    info = device_info_fn(hub, "sensor-1", None).as_dict()
 
     assert "via_device_id" not in info
     assert "via_device" not in info
@@ -92,7 +92,7 @@ def test_the_system_device_is_not_linked_to_itself(hass: HomeAssistant, hub: Mag
     _register(hass, hub.config_entry.entry_id, "system-1")
     _managed(hub, "system-1", system_id="system-1")
 
-    info = device_info_fn(hub, "system-1", None)
+    info = device_info_fn(hub, "system-1", None).as_dict()
 
     assert "via_device_id" not in info
 
@@ -104,7 +104,7 @@ def test_partition_is_preferred_over_system_as_the_parent(hass: HomeAssistant, h
     hub.api.partitions.get_device_partition.return_value = "partition-1"
     _managed(hub, "sensor-1", system_id="system-1")
 
-    info = device_info_fn(hub, "sensor-1", None)
+    info = device_info_fn(hub, "sensor-1", None).as_dict()
 
     assert info["via_device_id"] == partition.id
 
@@ -122,7 +122,7 @@ def test_parent_lookup_ignores_an_identical_identifier_on_another_entry(hass: Ho
     _register(hass, other.entry_id, "system-1")
     _managed(hub, "sensor-1", system_id="system-1")
 
-    info = device_info_fn(hub, "sensor-1", None)
+    info = device_info_fn(hub, "sensor-1", None).as_dict()
 
     assert "via_device_id" not in info
 

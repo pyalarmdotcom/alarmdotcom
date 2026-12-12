@@ -93,6 +93,9 @@ class PartitionAttributes(BaseManagedDeviceAttributes[PartitionState]):
         default_factory=ExtendedArmingOptions,
     )
 
+    # Local qualification: an event and a subsequent REST snapshot disagree.
+    state_conflict: bool = False
+
     # fmt: off
     can_bypass_sensor_when_armed: bool = field(metadata={"description": "Indicates if the panel supports bypass commands when armed."}, default=False)
     has_open_bypassable_sensors: bool = field(metadata={"description": "Indicates if the partition has any open sensors that can be bypassed."}, default=False)
