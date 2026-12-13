@@ -27,6 +27,12 @@ from _pyalarmdotcomajax.models.base import (
     AdcResourceAttributes,
     ResourceType,
 )
+from mashumaro import field_options
+
+
+def _camera_classification(value: object) -> int | None:
+    """Retain explicit integer classifications without coercing bools or strings."""
+    return value if type(value) is int else None
 
 
 @dataclass(kw_only=True)
@@ -91,6 +97,11 @@ class HistoryEventAttributes(AdcResourceAttributes):
             )
         },
         default=None,
+    )
+
+    # Observed on web activity history; corroborated by both mobile clients.
+    ov_classification: int | None = field(
+        default=None, metadata=field_options(deserialize=_camera_classification),
     )
 
     @property

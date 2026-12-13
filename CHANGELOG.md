@@ -8,6 +8,13 @@
 
 ---
 
+## 2026.12.13b2 (beta)
+
+- Distinguish optional camera inventory omissions from empty results and errors, including the reported included/meta-only envelope (thanks @Wheemer and @owine; #218, upstream #587).
+- Use per-event camera analytics classifications rather than notification filters (thanks @Wheemer; #219, #195).
+- Distinguish Moen Flo inline shutoff issue status from moisture detection (thanks @Wheemer; #220, #189).
+- [Testing instructions, contributor credit and limitations](release-notes/2026.12.13b2.md)
+
 ## 2026.12.13b1 (beta)
 
 - Share camera session recovery (thanks @Wheemer for #217) and handle empty video responses.

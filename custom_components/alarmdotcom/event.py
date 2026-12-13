@@ -13,6 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .camera_api import CameraInventoryResponseError
 from .const import DOMAIN, EVENT_SCENE, SCENE_ACTIONS
 from .entity import device_info_fn
 
@@ -64,6 +65,9 @@ async def async_setup_entry(
         return
     try:
         cameras = await session.get_camera_list()
+    except CameraInventoryResponseError:
+        # The shared inventory reports this once; scene setup is unaffected.
+        return
     except Exception as err:
         _LOGGER.warning("Doorbell discovery unavailable (%s); scene entities are unaffected.", type(err).__name__)
         return

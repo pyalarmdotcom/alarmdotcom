@@ -395,6 +395,7 @@ class WebSocketClient:
                 event_type=event_type,
                 value=value,
                 extra=str(fields.get("qstringforextradata") or ""),
+                event_date_utc=fields.get("eventdateutc", "") if isinstance(fields.get("eventdateutc", ""), str) else "",
             )
         )
         return True

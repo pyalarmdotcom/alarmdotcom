@@ -5,10 +5,12 @@ on:
     branches:
       - master
       - main
+      - beta/issue-157-sign-in
   pull_request:
     branches:
       - master
       - main
+      - beta/issue-157-sign-in
   workflow_dispatch:
   schedule:
     - cron: "0 0 * * *"

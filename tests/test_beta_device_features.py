@@ -33,8 +33,8 @@ def test_scene_actions(packed, expected):
 
 
 @pytest.mark.parametrize(("event", "extra", "expected"), [
-    (71, "cnff=Human%2CAnimal%2CVehicle", {"person", "animal", "vehicle"}),
-    (71, "cnff=Parcel", {"package"}), (210, "category=4", {"package"}),
+    (71, "cnff=Human%2CAnimal%2CVehicle", set()),
+    (71, "cnff=Parcel", set()), (210, "category=4", {"package"}),
     (210, "category=105", {"person"}), (210, "category=102", {"vehicle"}),
     (210, "category=101", {"animal"}), (210, "category=garbage", set()),
     (302, "category=0", set()), (71, "token=private", set()),
@@ -58,8 +58,10 @@ def test_camera_analytics_debug_excludes_private_event_fields(caplog):
             id="123-45", event_type=163, extra="token=scene-secret",
         ))
     assert caplog.messages == [
-        "Camera analytics event type=71 classifications=person, vehicle source=2",
-        "Camera analytics event type=210 classifications=none",
+        "Camera analytics event type=71 classifications=none source=2 "
+        "cnff_status=mixed category_status=missing cnff_classes=person, vehicle category_classes=none",
+        "Camera analytics event type=210 classifications=none "
+        "cnff_status=missing category_status=unsupported cnff_classes=none category_classes=none",
     ]
 
 
@@ -75,6 +77,11 @@ def test_activity_parser_preserves_device_scope_without_raw_fields():
     })
     assert received == [DeviceActivityMessage(id="123-45", event_type=163, value=30001)]
     assert "never-publish-this" not in repr(received)
+    assert client._emit_device_activity({
+        "UnitId": 123, "DeviceId": 45, "EventType": 210,
+        "EventDateUtc": "2026-12-12T18:00:10Z", "QstringForExtraData": "category=1",
+    })
+    assert received[-1].event_date_utc == "2026-12-12T18:00:10Z"
     assert not client._emit_device_activity({"EventType": 163})
     assert not client._emit_device_activity({"EventType": 15, "UnitId": 123, "DeviceId": 45})
 
@@ -192,7 +199,7 @@ async def test_mixed_detection_filter_is_optional(hass, ignore):
     sensor.async_write_ha_state = MagicMock()
     try:
         sensor._handle_activity(DeviceActivityMessage(id="cam", event_type=71, extra="cnff=Human,Animal,Vehicle"))
-        assert sensor.is_on is not ignore
+        assert not sensor.is_on
         sensor._handle_activity(DeviceActivityMessage(id="cam", event_type=210, extra="category=0"))
         assert sensor.is_on
     finally:

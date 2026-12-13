@@ -26,6 +26,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
+from .camera_api import CameraInventoryNotProvided, CameraInventoryResponseError
 from .const import (
     CONF_ARM_CODE,
     CONF_CAMERA_MFA_CODE,
@@ -118,6 +119,10 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
 
     try:
         cameras = await camera_session.get_camera_list()
+    except CameraInventoryNotProvided as err:
+        return {"status": "not_provided", "reason": err.reason, "response_shape": err.shape}
+    except CameraInventoryResponseError as err:
+        return {"status": "fetch_failed", "error": type(err).__name__, "reason": err.reason, "response_shape": err.shape}
     except Exception as err:
         _LOGGER.debug("Diagnostics: camera list fetch failed: %s", type(err).__name__)
         return {"status": "fetch_failed", "error": type(err).__name__}

@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from yarl import URL
 
+from .camera_api import CameraInventoryResponseError
 from .const import (
     CONF_CAMERA_ON_DEMAND,
     CONF_CAMERA_STREAM_TRANSPORT,
@@ -53,6 +54,9 @@ async def async_setup_entry(
 
     try:
         cameras = await camera_session.get_camera_list()
+    except CameraInventoryResponseError:
+        # The shared inventory reports this once; do not repeat it per platform.
+        return
     except Exception as err:
         # Discovery and the bounded authentication retry are shared with the
         # detection and event platforms. Never log server response contents.

@@ -7,6 +7,7 @@ import logging
 from asyncio import Task
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from functools import partial
 from inspect import iscoroutinefunction
@@ -30,6 +31,7 @@ class EventBrokerTopic(Enum):
     RAW_RESOURCE_EVENT = "RESOURCE_EVENT"
     CONNECTION_EVENT = "CONNECTION_EVENT"
     DEVICE_ACTIVITY = "DEVICE_ACTIVITY"
+    CAMERA_DETECTION = "CAMERA_DETECTION"
 
 
 @dataclass(kw_only=True)
@@ -152,3 +154,14 @@ class DeviceActivityMessage(EventBrokerMessage):
     event_type: int
     value: float | None = None
     extra: str = ""
+    event_date_utc: str = ""
+
+
+@dataclass(kw_only=True)
+class CameraDetectionMessage(EventBrokerMessage):
+    """Explicit per-event classification from recorded camera activity."""
+
+    topic: EventBrokerTopic = EventBrokerTopic.CAMERA_DETECTION
+    id: str
+    classification: int
+    occurred_at: datetime

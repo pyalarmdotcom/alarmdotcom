@@ -87,6 +87,23 @@ Alarm.com uses multiple internal designations for sensors. If an expected device
 
 #### Subsensors
 
+Camera Person, Animal, Vehicle and Package detection sensors use explicit analytics
+categories or the classification attached to a recorded camera activity event.
+Notification-filter lists do not trigger detection sensors. Recorded detections
+arrive through the configured activity-history polling interval, so they can be
+delayed by polling and server processing. Each sensor exposes `last_detection_at`
+and `classification_source` to show the occurrence time and source. Startup
+history and records older than five minutes do not trigger detection pulses.
+Classification support depends on the metadata Alarm.com supplies for the event.
+
+Water sensors with explicit Issue/OK states appear as Problem/OK. A Moen Flo
+inline shutoff status sensor identified by Alarm.com model 10541 also uses
+Problem/OK, including when its status is encoded as Dry/Wet. Other water sensors
+retain the Moisture device class. An issue indicator is not a confirmed water
+leak; classification uses reported metadata rather than the device name.
+Generic water events request a fresh reading for an Issue/OK sensor rather than
+guessing an alert transition.
+
 Devices can expose low-battery, malfunction, bypass, battery percentage, and battery-status entities, depending on the data Alarm.com returns. A battery status of `None` is Alarm.com's NONE classification, not a percentage or a confirmed healthy battery. System trouble indicators can provide additional low-battery information.
 
 ### Future Support
