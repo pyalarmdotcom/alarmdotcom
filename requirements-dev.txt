@@ -9,7 +9,7 @@ pathspec >= 1.1.1
 gitpython >= 3.2.1
 # Keep Core and its official pytest helper on the same release.
 homeassistant == 2026.12.1
-pytest-homeassistant == 2026.12.1
+pytest-homeassistant == 2026.12.2
 pytest == 9.2.0
 pytest-asyncio == 1.5.0
 PyTurboJPEG==2.6.1
