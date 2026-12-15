@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfVolume
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature, UnitOfVolume
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -27,6 +27,7 @@ from .entity import (
     AdcEntity,
     AdcEntityDescription,
     AdcManagedDeviceT,
+    available_fn,
 )
 from .util import cleanup_orphaned_entities_and_devices
 
@@ -159,6 +160,40 @@ def battery_classification_native_value_fn(hub: AlarmHub, resource_id: str) -> s
     return BATTERY_CLASSIFICATION_LABELS.get(classification, str(classification).title())
 
 
+@callback
+def remote_temperature_supported_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Only the observed remote resource type provides these entities."""
+    return isinstance(hub.api.managed_devices.get(resource_id), pyadc.remote_temperature_sensor.RemoteTemperatureSensor)
+
+
+@callback
+def remote_humidity_supported_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Expose humidity only when the sensor explicitly advertises support."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return remote_temperature_supported_fn(hub, resource_id) and resource.attributes.supports_humidity
+
+
+@callback
+def remote_temperature_available_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Do not present the cached reading from an offline/malfunctioning sensor as live."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return available_fn(hub, resource_id) and not resource.attributes.is_malfunctioning
+
+
+@callback
+def remote_temperature_native_value_fn(hub: AlarmHub, resource_id: str) -> float | None:
+    """Return a reading, retaining zero and negative temperatures."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return resource.attributes.ambient_temp if isinstance(resource, pyadc.remote_temperature_sensor.RemoteTemperatureSensor) else None
+
+
+@callback
+def remote_humidity_native_value_fn(hub: AlarmHub, resource_id: str) -> float | None:
+    """Return humidity only from the supported remote sensor model."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return resource.attributes.humidity_level if isinstance(resource, pyadc.remote_temperature_sensor.RemoteTemperatureSensor) else None
+
+
 @dataclass(frozen=True, kw_only=True)
 class AdcSensorEntityDescription(
     Generic[AdcManagedDeviceT, AdcControllerT],
@@ -172,6 +207,27 @@ class AdcSensorEntityDescription(
 
 
 ENTITY_DESCRIPTIONS: list[AdcSensorEntityDescription] = [
+    AdcSensorEntityDescription[pyadc.remote_temperature_sensor.RemoteTemperatureSensor, pyadc.RemoteTemperatureSensorController](
+        key="ambient_temp",
+        controller_fn=lambda hub, resource_id: hub.api.remote_temperature_sensors,
+        name=None,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        supported_fn=remote_temperature_supported_fn,
+        available_fn=remote_temperature_available_fn,
+        native_value_fn=remote_temperature_native_value_fn,
+    ),
+    AdcSensorEntityDescription[pyadc.remote_temperature_sensor.RemoteTemperatureSensor, pyadc.RemoteTemperatureSensorController](
+        key="humidity_level",
+        controller_fn=lambda hub, resource_id: hub.api.remote_temperature_sensors,
+        name="Humidity",
+        device_class=SensorDeviceClass.HUMIDITY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        supported_fn=remote_humidity_supported_fn,
+        available_fn=remote_temperature_available_fn,
+        native_value_fn=remote_humidity_native_value_fn,
+    ),
     AdcSensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
         key="battery_level_pct",
         controller_fn=lambda hub, resource_id: hub.api.get_controller(resource_id),
@@ -214,6 +270,10 @@ class AdcSensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], SensorEntity
         """Update entity state."""
 
         if isinstance(message, pyadc.ResourceEventMessage):
+            if self.entity_description.device_class == SensorDeviceClass.TEMPERATURE:
+                resource = self.hub.api.managed_devices.get(self.resource_id)
+                if resource is not None:
+                    self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS if resource.attributes.uses_celsius else UnitOfTemperature.FAHRENHEIT
             self._attr_native_value = self.entity_description.native_value_fn(self.hub, self.resource_id)
 
 
