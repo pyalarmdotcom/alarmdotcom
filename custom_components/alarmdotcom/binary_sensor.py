@@ -319,9 +319,11 @@ def sensor_extra_attrib_fn(device: pyadc.base.AdcDeviceResource) -> dict[str, st
     return {"resource_id": device.id}
 
 ENTITY_DESCRIPTIONS: list[AdcEntityDescription] = [
-    AdcBinarySensorEntityDescription[pyadc.sensor.Sensor, pyadc.SensorController](
+    AdcBinarySensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
         key="sensor",
-        controller_fn=lambda hub, _: hub.api.sensors,
+        controller_fn=lambda hub, resource_id: (
+            hub.api.sensors if resource_id in hub.api.sensors else hub.api.water_sensors
+        ),
         is_on_fn=is_on_fn,
         device_class_fn=device_class_fn,
         supported_fn=supported_fn,
