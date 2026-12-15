@@ -204,9 +204,13 @@ class BaseController(ABC, Generic[AdcResourceT]):
         # Bail now if we depend on another controller for API data.
         if self._api_data_provider:
             self._initialized = True
-            self._api_data_unsubscribe = await self._api_data_provider.subcontroller_data_subscribe(
-                [self.resource_type], self._refresh
-            )
+            try:
+                self._api_data_unsubscribe = await self._api_data_provider.subcontroller_data_subscribe(
+                    [self.resource_type], self._refresh
+                )
+            except BaseException:
+                self._initialized = False
+                raise
             return
 
         if target_device_ids is not None:
@@ -507,25 +511,28 @@ class BaseController(ABC, Generic[AdcResourceT]):
 
         # log.debug(f"New API data subscriber for {resource_types} to {self.resource_type.name} controller.")
 
-        # Send data if dependent subscribes after fetch.
-        if len(self._included_resources) > 0:
-            for resource_type in resource_types:
-                resources = [
-                    included_resource
-                    for included_resource in self._included_resources
-                    if included_resource.type == resource_type
-                ]
-                if iscoroutinefunction(callback):
-                    task = asyncio.create_task(callback(resources))
-                    self._background_tasks.add(task)
-                    task.add_done_callback(self._background_tasks.discard)
-                else:
-                    callback(resources)
-
         def unsubscribe() -> None:
             """Unregister dependent controller."""
             for resource_type in resource_types:
                 self._api_data_receivers[resource_type].remove(callback)
+
+        try:
+            # Initial delivery is part of subscribing, including an empty catalog.
+            # Await it so dependent entities cannot be set up before their initial
+            # resources (or advertised-device fallbacks) have finished loading.
+            for resource_type in resource_types:
+                resources = [
+                    resource for resource in self._included_resources
+                    if resource.type == resource_type
+                ]
+                if iscoroutinefunction(callback):
+                    await callback(resources)
+                else:
+                    callback(resources)
+
+        except BaseException:
+            unsubscribe()
+            raise
 
         return unsubscribe
 
