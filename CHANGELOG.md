@@ -8,6 +8,11 @@
 
 ---
 
+## 2026.12.15b0 (beta)
+
+- Merge @Wheemer's setup/water discovery, thermostat commands and remote temperature/humidity sensor contributions (#221, #225, #226).
+- [Release notes](release-notes/2026.12.15b0.md)
+
 ## 2026.12.13b2 (beta)
 
 - Distinguish optional camera inventory omissions from empty results and errors, including the reported included/meta-only envelope (thanks @Wheemer and @owine; #218, upstream #587).
