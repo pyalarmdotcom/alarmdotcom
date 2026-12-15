@@ -22,8 +22,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import DiscoveryInfoType
 
-from .camera_api import CameraInventoryResponseError
 from .binary_sensor_words import LANG_DOOR, LANG_WINDOW
+from .camera_api import CameraInventoryResponseError
 from .camera_detection import CameraDetectionSensor, log_camera_detection
 from .const import DOMAIN
 from .entity import (
