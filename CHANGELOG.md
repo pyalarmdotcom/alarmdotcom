@@ -8,6 +8,11 @@
 
 ---
 
+## 2026.12.14
+
+- Share camera inventory failures and handle successful omitted video inventories without startup warnings or entity removal (#587). Thanks @Wheemer and @owine.
+- [Release notes](release-notes/2026.12.14.md)
+
 ## 2026.12.12
 
 - Keep TELUS identity reads on the selected provider. Thanks @Wheemer for ibasebcast/ha-alarmdotcom#216.
