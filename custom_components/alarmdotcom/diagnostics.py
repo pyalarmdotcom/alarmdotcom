@@ -124,8 +124,8 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
     except CameraInventoryResponseError as err:
         return {"status": "fetch_failed", "error": type(err).__name__, "reason": err.reason, "response_shape": err.shape}
     except Exception as err:
-        _LOGGER.debug("Diagnostics: camera list fetch failed: %s", err)
-        return {"status": "fetch_failed", "error": str(err)}
+        _LOGGER.debug("Diagnostics: camera list fetch failed: %s", type(err).__name__)
+        return {"status": "fetch_failed", "error": type(err).__name__}
 
     camera_details = []
     for camera in cameras:
