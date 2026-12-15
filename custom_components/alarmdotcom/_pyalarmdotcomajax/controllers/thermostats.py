@@ -2,6 +2,7 @@
 
 
 import logging
+import math
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
@@ -125,42 +126,42 @@ class ThermostatController(BaseController[Thermostat]):
         """
         Set thermostat attributes.
 
-        Only one attribute can be set at a time, with the exception of --fan-mode and --fan-mode-duration, which must be set together.
+        Mode and setpoints can be sent together. Fan mode/duration form a separate command group, as does schedule mode.
         """
-        # Make sure that multiple attributes are not being set at the same time.
+        # A fan request must include both its mode and duration.
         if (fan_mode is None) != (fan_mode_duration is None):
             raise ValueError("fan_mode and fan_mode_duration must be used together.")
 
-        set_count = sum(
-            value is not None
-            for value in (
-                state,
-                fan_mode,
-                cool_setpoint,
-                heat_setpoint,
-                schedule_mode,
-            )
-        )
-        if set_count == 0:
+        # Mode and temperature targets share one setState command. Fan and
+        # programming-mode changes remain separate command groups.
+        has_targets = heat_setpoint is not None or cool_setpoint is not None
+        groups = sum((state is not None or has_targets, fan_mode is not None, schedule_mode is not None))
+        if groups == 0:
             raise ValueError("At least one attribute must be provided.")
-        if set_count > 1 and not ({cool_setpoint, heat_setpoint} != {None} and state is None and fan_mode is None and schedule_mode is None):
-            raise ValueError("Only one attribute can be set at a time, except heat and cool setpoints may be updated together.")
+        if groups > 1:
+            raise ValueError("Fan and schedule changes cannot be mixed with mode/setpoint changes.")
+
+        for target in (heat_setpoint, cool_setpoint):
+            if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target)):
+                raise ValueError("Thermostat setpoints must be finite numbers.")
+        if heat_setpoint is not None and cool_setpoint is not None and heat_setpoint >= cool_setpoint:
+            raise ValueError("The heating setpoint must be lower than the cooling setpoint.")
 
         msg_body: dict[str, Any] = {}
 
         if state is not None:
             msg_body[ATTR_DESIRED_STATE] = state.value
-        elif fan_mode is not None and fan_mode_duration is not None:
+        if fan_mode is not None and fan_mode_duration is not None:
             if fan_mode != ThermostatFanMode.AUTO and fan_mode_duration not in self._resources[id].supported_fan_durations:
                 raise ValueError("Requested fan duration is not supported by the device.")
             msg_body["desiredFanMode"] = fan_mode.value
             msg_body["desiredFanDuration"] = 0 if fan_mode == ThermostatFanMode.AUTO else fan_mode_duration
-        elif cool_setpoint is not None or heat_setpoint is not None:
+        if cool_setpoint is not None or heat_setpoint is not None:
             if cool_setpoint is not None:
                 msg_body[ATTR_DESIRED_COOL_SETPOINT] = cool_setpoint
             if heat_setpoint is not None:
                 msg_body[ATTR_DESIRED_HEAT_SETPOINT] = heat_setpoint
-        elif schedule_mode is not None:
+        if schedule_mode is not None:
             msg_body[ATTR_DESIRED_SCHEDULE_MODE] = schedule_mode.value
 
         await self._send_command(id, "setState", msg_body)
