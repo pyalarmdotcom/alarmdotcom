@@ -68,9 +68,9 @@ async def test_generic_event_reconciles_issue_sensor_without_guessing_status(ini
     assert controller.get(resource.id).attributes.state == refreshed.attributes.state
 
 
-@pytest.mark.parametrize(("initial", "opened"), [(5, True), (5, False), (6, True), (6, False)])
-async def test_ordinary_water_events_retain_existing_mapping(initial, opened):
-    """Ordinary leak resources keep the existing immediate active/inactive mapping."""
+@pytest.mark.parametrize(("initial", "opened"), [(state, opened) for state in range(7) for opened in (True, False)])
+async def test_ordinary_water_events_use_water_state_semantics(initial, opened):
+    """Water restoration/activation uses DRY/WET, preserving immediate on/off behavior."""
     resource = _water_sensor(initial)
     bridge = SimpleNamespace(events=pyadc.EventBroker(), request_reconcile=MagicMock())
     controller = WaterSensorController(bridge)
@@ -80,7 +80,7 @@ async def test_ordinary_water_events_retain_existing_mapping(initial, opened):
     message.full_device_id = resource.id
     message.device_id = 1
     await controller._base_handle_event(RawResourceEventMessage(ws_message=message))
-    assert controller.get(resource.id).attributes.state.value == (2 if opened else 1)
+    assert controller.get(resource.id).attributes.state.value == (6 if opened else 5)
     bridge.request_reconcile.assert_not_called()
 
 
