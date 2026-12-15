@@ -144,6 +144,24 @@ def _build_headers(
     return headers
 
 
+class CameraInventoryResponseError(ValueError):
+    """Unrecognized inventory JSON, with value-free diagnostic metadata."""
+
+    def __init__(self, reason: str, shape: dict) -> None:
+        """Keep only a fixed reason and structural metadata, never the body."""
+        super().__init__(f"Invalid camera inventory response ({reason})")
+        self.reason = reason
+        self.shape = dict(shape)
+
+
+class CameraInventoryNotProvided(CameraInventoryResponseError):
+    """Successful optional endpoint response without an inventory representation."""
+
+    def __str__(self) -> str:
+        """Do not describe an omitted optional collection as malformed."""
+        return "Camera inventory was not provided"
+
+
 class AlarmCameraSession:
     """Manages an authenticated Alarm.com HTTP session for camera/WebRTC access."""
 
@@ -189,6 +207,9 @@ class AlarmCameraSession:
         self._camera_list_lock = asyncio.Lock()
         self._camera_list_cache: list[dict] | None = None
         self._camera_list_cached_at = 0.0
+        self.camera_inventory_complete = False
+        self._camera_list_failure: CameraInventoryResponseError | None = None
+        self._camera_list_failed_at = 0.0
 
     @property
     def session_generation(self) -> int:
@@ -583,14 +604,33 @@ class AlarmCameraSession:
             # Cache only successful results, including a genuinely empty list.
             if self._camera_list_cache is not None and monotonic() - self._camera_list_cached_at < 30:
                 return [dict(camera) for camera in self._camera_list_cache]
+            if self._camera_list_failure is not None and monotonic() - self._camera_list_failed_at < 30:
+                error = self._camera_list_failure
+                raise type(error)(error.reason, error.shape)
             generation = self.session_generation
+            self.camera_inventory_complete = False
             try:
-                cameras = await self._fetch_camera_list()
-            except aiohttp.ClientResponseError as err:
-                if err.status not in (401, 403):
-                    raise
-                await self.ensure_login(generation)
-                cameras = await self._fetch_camera_list()
+                try:
+                    cameras = await self._fetch_camera_list()
+                except aiohttp.ClientResponseError as err:
+                    if err.status not in (401, 403):
+                        raise
+                    await self.ensure_login(generation)
+                    cameras = await self._fetch_camera_list()
+            except CameraInventoryResponseError as err:
+                self._camera_list_failure = type(err)(err.reason, err.shape)
+                self._camera_list_failed_at = monotonic()
+                if isinstance(err, CameraInventoryNotProvided) and not self._camera_list_cache:
+                    _LOGGER.debug("Optional camera inventory was not provided; existing entities are preserved.")
+                else:
+                    _LOGGER.warning(
+                        "Camera inventory unavailable (%s); discovery consumers share this result for 30 seconds. "
+                        "Existing camera entities are preserved; response values are omitted.",
+                        err.reason,
+                    )
+                raise
+            self.camera_inventory_complete = True
+            self._camera_list_failure = None
             self._camera_list_cache = cameras
             self._camera_list_cached_at = monotonic()
             return [dict(camera) for camera in cameras]
@@ -599,20 +639,49 @@ class AlarmCameraSession:
         """Read the complete inventory; malformed responses are not empty inventories."""
         resp = await self.get(f"{self.api_url}video/devices/cameras")
         try:
-            body = await resp.json()
+            body = {} if resp.status == 204 else await resp.json()
         finally:
             resp.release()
-        if not isinstance(body, dict) or "data" not in body:
-            raise ValueError("Invalid camera inventory response")
+        shape = {
+            "http_status": resp.status,
+            "json_type": type(body).__name__,
+            "field_count": len(body) if isinstance(body, dict) else None,
+            "data_present": isinstance(body, dict) and "data" in body,
+            "errors_present": isinstance(body, dict) and "errors" in body,
+        }
+        if not isinstance(body, dict):
+            raise CameraInventoryResponseError("invalid_document", shape)
+        errors = body.get("errors")
+        error = body.get("error")
+        if (errors or (errors is not None and not isinstance(errors, list))
+                or (error is not None and error is not False)
+                or ("success" in body and body["success"] is not True)):
+            raise CameraInventoryResponseError("error_document", shape)
+        if "data" not in body:
+            # Omission is not evidence of an empty camera inventory. Accept only
+            # a successful empty/metadata-only envelope as "not provided";
+            # preserve known entities and keep arbitrary/error documents visible.
+            # No-video accounts may return included + meta, with no primary data.
+            # The included resources never establish an authoritative camera list.
+            metadata_keys = {"meta", "links", "jsonapi"}
+            if (200 <= resp.status < 300
+                    and body.keys() <= metadata_keys | {"included", "errors", "error", "success"}
+                    and all(isinstance(body[key], dict) for key in metadata_keys & body.keys())
+                    and ("included" not in body or (isinstance(body["included"], list)
+                         and all(isinstance(item, dict) for item in body["included"])))):
+                raise CameraInventoryNotProvided("collection_omitted", shape)
+            raise CameraInventoryResponseError("missing_data", shape)
         data = body["data"]
         if isinstance(data, dict):
             data = [data]
         if not isinstance(data, list):
-            raise TypeError("Invalid camera inventory data")
+            raise CameraInventoryResponseError("invalid_data_type", shape)
         cameras: list[dict] = []
         for cam in data:
-            if not isinstance(cam, dict) or not cam.get("id") or not isinstance(cam.get("attributes"), dict):
-                raise ValueError("Incomplete camera inventory item")
+            if (not isinstance(cam, dict) or not cam.get("id")
+                    or isinstance(cam["id"], bool) or not isinstance(cam["id"], (str, int))
+                    or not isinstance(cam.get("attributes"), dict)):
+                raise CameraInventoryResponseError("incomplete_item", shape)
             # The JSON:API resource ID is authoritative.
             cameras.append({**cam["attributes"], "id": str(cam["id"])})
         return cameras
