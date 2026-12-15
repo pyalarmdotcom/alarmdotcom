@@ -29,6 +29,7 @@ _VENDOR_PATH = os.path.dirname(__file__)
 if _VENDOR_PATH not in sys.path:
     sys.path.append(_VENDOR_PATH)
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -38,9 +39,10 @@ import aiohttp
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
+    ConfigEntryError,
     ConfigEntryNotReady,
     HomeAssistantError,
     ServiceValidationError,
@@ -120,32 +122,58 @@ def _log_pyadc_location() -> None:
         LOGGER.info("pyalarmdotcomajax loaded from the bundled copy: %s", pyadc.__file__)
 
 
+async def _async_register_camera_card(hass: HomeAssistant) -> None:
+    """Serialize static-route registration across concurrent account setups."""
+    lock = hass.data.setdefault(DOMAIN + "_card_registration_lock", asyncio.Lock())
+    async with lock:
+        if hass.http is not None and not hass.data.get(DOMAIN + "_card_static_registered"):
+            await hass.http.async_register_static_paths([
+                StaticPathConfig(
+                    "/alarmdotcom/alarm-webrtc-card.js",
+                    str(Path(__file__).parent / "www" / "alarm-webrtc-card.js"),
+                    cache_headers=True,
+                )
+            ])
+            hass.data[DOMAIN + "_card_static_registered"] = True
+            # Storage-mode dashboards can register the card automatically. YAML
+            # dashboards manage resources in YAML and are left untouched.
+            try:
+                lovelace = hass.data.get("lovelace")
+                resources = getattr(lovelace, "resources", None)
+                if resources is not None and hasattr(resources, "async_load"):
+                    await resources.async_load()
+                    url = "/alarmdotcom/alarm-webrtc-card.js"
+                    existing = resources.async_items()
+                    if not any(item.get("url", "").split("?")[0] == url for item in existing):
+                        await resources.async_create_item({"url": url, "res_type": "module"})
+            except Exception as err:
+                LOGGER.debug("Automatic camera card resource registration unavailable: %s", err)
+
+
+@callback
+def _claim_system(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
+    """Allow one loaded entry to own globally identified devices for a system."""
+    owners = hass.data.setdefault(DOMAIN + "_system_owners", {})
+    if (owner := owners.get(system_id)) is not None:
+        if owner != entry.entry_id:
+            raise ConfigEntryError("This Alarm.com system is already loaded by another configuration entry")
+        return
+    owners[system_id] = entry.entry_id
+
+    @callback
+    def release() -> None:
+        if owners.get(system_id) == entry.entry_id:
+            owners.pop(system_id)
+
+    # Home Assistant runs these callbacks on both unload and failed setup.
+    entry.async_on_unload(release)
+
+
 async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Set up alarmdotcom hub from a config entry."""
 
     async_register_webrtc(hass)
-    if hass.http is not None and not hass.data.get(DOMAIN + "_card_static_registered"):
-        await hass.http.async_register_static_paths([
-            StaticPathConfig(
-                "/alarmdotcom/alarm-webrtc-card.js",
-                str(Path(__file__).parent / "www" / "alarm-webrtc-card.js"),
-                cache_headers=True,
-            )
-        ])
-        hass.data[DOMAIN + "_card_static_registered"] = True
-        # Storage-mode dashboards can register the card automatically. YAML
-        # dashboards manage resources in YAML and are left untouched.
-        try:
-            lovelace = hass.data.get("lovelace")
-            resources = getattr(lovelace, "resources", None)
-            if resources is not None and hasattr(resources, "async_load"):
-                await resources.async_load()
-                url = "/alarmdotcom/alarm-webrtc-card.js"
-                existing = resources.async_items()
-                if not any(item.get("url", "").split("?")[0] == url for item in existing):
-                    await resources.async_create_item({"url": url, "res_type": "module"})
-        except Exception as err:
-            LOGGER.debug("Automatic camera card resource registration unavailable: %s", err)
+    await _async_register_camera_card(hass)
     LOGGER.info("%s: Initializing Alarmdotcom from config entry.", __name__)
     LOGGER.info(STARTUP_MESSAGE)
     _log_pyadc_location()
@@ -158,6 +186,14 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         raise ConfigEntryAuthFailed from ex
     except (TimeoutError, pyadc.AlarmdotcomException, aiohttp.ClientError) as ex:
         raise ConfigEntryNotReady from ex
+
+    system_id = getattr(hub.api.active_system, "id", None)
+    if isinstance(system_id, str) and system_id:
+        try:
+            _claim_system(hass, config_entry, system_id)
+        except ConfigEntryError:
+            await hub.close()
+            raise
 
     auto_off_manager = AutoOffManager(hass, config_entry.entry_id)
     await auto_off_manager.async_load()
