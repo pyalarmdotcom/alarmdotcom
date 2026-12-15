@@ -22,6 +22,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import DiscoveryInfoType
 
+from .camera_api import CameraInventoryResponseError
 from .binary_sensor_words import LANG_DOOR, LANG_WINDOW
 from .camera_detection import CameraDetectionSensor, log_camera_detection
 from .const import DOMAIN
@@ -95,7 +96,10 @@ async def async_setup_entry(
                 for camera in cameras
             }
             camera_ids.update(camera_names)
-            camera_discovery_complete = True
+            camera_discovery_complete = getattr(session, "camera_inventory_complete", True) is not False
+        except CameraInventoryResponseError:
+            # Preserve known entities when the optional inventory is omitted.
+            pass
         except Exception as err:
             # A transient discovery error must not delete existing detection entities.
             # Do not log the exception text, which may contain account data.
