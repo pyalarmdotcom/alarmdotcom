@@ -8,6 +8,11 @@
 
 ---
 
+## 2026.12.16
+
+- Register the shared camera card once during concurrent setup. Thanks to @thrundle-1701 for [#595](https://github.com/pyalarmdotcom/alarmdotcom/pull/595).
+- [Release notes](release-notes/2026.12.16.md)
+
 ## 2026.12.14
 
 - Share camera inventory failures and handle successful omitted video inventories without startup warnings or entity removal (#587). Thanks @Wheemer and @owine.
