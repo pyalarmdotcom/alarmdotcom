@@ -42,7 +42,7 @@ async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(
     camera = MagicMock(owns_session=False, ajax_key="synthetic")
     camera.close = AsyncMock()
     with (
-        patch("custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat", side_effect=bridges),
+        patch("custom_components.alarmdotcom.hub._HAAlarmBridge", side_effect=bridges),
         patch.object(component.AlarmCameraSession, "from_alarm_bridge", return_value=camera),
         patch("homeassistant.config_entries.ConfigEntries.async_forward_entry_setups", return_value=True),
         patch("homeassistant.config_entries.ConfigEntries.async_unload_platforms", return_value=True),
@@ -94,7 +94,7 @@ async def test_registration_failure_closes_session_and_releases_claim_for_retry(
     camera = MagicMock(owns_session=False, ajax_key="synthetic")
     camera.close = AsyncMock()
     with (
-        patch("custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat", return_value=api),
+        patch("custom_components.alarmdotcom.hub._HAAlarmBridge", return_value=api),
         patch.object(component.AlarmCameraSession, "from_alarm_bridge", return_value=camera),
         patch("homeassistant.config_entries.ConfigEntries.async_forward_entry_setups", return_value=True),
         patch("homeassistant.config_entries.ConfigEntries.async_unload_platforms", return_value=True),
@@ -120,7 +120,7 @@ async def test_different_systems_still_register_their_own_hubs(hass):
     camera = MagicMock(owns_session=False, ajax_key="synthetic")
     camera.close = AsyncMock()
     with (
-        patch("custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat", side_effect=bridges),
+        patch("custom_components.alarmdotcom.hub._HAAlarmBridge", side_effect=bridges),
         patch.object(component.AlarmCameraSession, "from_alarm_bridge", return_value=camera),
         patch("homeassistant.config_entries.ConfigEntries.async_forward_entry_setups", return_value=True),
         patch("homeassistant.config_entries.ConfigEntries.async_unload_platforms", return_value=True),
