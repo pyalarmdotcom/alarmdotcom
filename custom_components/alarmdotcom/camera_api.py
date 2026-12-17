@@ -7,6 +7,7 @@ import json
 import logging
 from enum import Enum
 from time import monotonic
+from typing import Any
 
 import aiohttp
 from _pyalarmdotcomajax import AlarmBridge
@@ -102,6 +103,21 @@ def _redact_stream_info(body: dict) -> dict:
 
     return redacted
 
+
+
+def validated_mjpeg_url(value: Any) -> URL | None:
+    """Allow only the HTTPS web proxy endpoint evidenced in issue #592."""
+    if not isinstance(value, str) or not value or any(ord(char) < 32 for char in value):
+        return None
+    try:
+        url = URL(value, encoded=True)
+        if (url.scheme == "https" and url.host == "legacyvideostream-na01.devicetask.com"
+                and url.port == 443 and url.user is None and url.password is None
+                and url.raw_path == "/ProxyLiveVideoMobile.ashx" and not url.fragment):
+            return url
+    except ValueError:
+        pass
+    return None
 
 
 class OtpType(Enum):
@@ -701,6 +717,25 @@ class AlarmCameraSession:
         url = attributes.get("url")
         return url if isinstance(url, str) and url else None
 
+    async def _get_stream_document(self, camera_id: str) -> Any:
+        """Read stream metadata and release the authenticated API response."""
+        resp = await self.get(
+            f"{self.api_url}video/videoSources/liveVideoHighestResSources/{camera_id}"
+        )
+        try:
+            return await resp.json()
+        finally:
+            resp.release()
+
+    async def get_mjpeg_url(self, camera_id: str) -> URL | None:
+        """Get a fresh validated web proxy URL, without caching signed credentials."""
+        body = await self._get_stream_document(camera_id)
+        data = body.get("data") if isinstance(body, dict) else None
+        attrs = data.get("attributes") if isinstance(data, dict) else None
+        if not isinstance(attrs, dict) or attrs.get("isMjpeg") is not True:
+            return None
+        return validated_mjpeg_url(attrs.get("proxyUrl"))
+
     async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd") -> dict | None:
         """
         Fetch WebRTC config for a camera.
@@ -708,10 +743,7 @@ class AlarmCameraSession:
         Important: do not swallow ClientResponseError here.
         camera.py needs 401/403 to bubble up so it can retry auth.
         """
-        resp = await self.get(
-            f"{self.api_url}video/videoSources/liveVideoHighestResSources/{camera_id}"
-        )
-        body = await resp.json()
+        body = await self._get_stream_document(camera_id)
 
         # Stream responses contain short-lived authentication secrets. Never
         # emit raw responses, even when DEBUG logging is explicitly enabled.
@@ -725,6 +757,9 @@ class AlarmCameraSession:
         if not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
             return None
         top_attrs = data["attributes"]
+        if top_attrs.get("isMjpeg") is True and validated_mjpeg_url(top_attrs.get("proxyUrl")) is not None:
+            # The signed URL stays server-side and is refreshed for each viewer.
+            return {"streamType": "mjpeg"}
         ice_servers_s = top_attrs.get("iceServers")
 
         try:

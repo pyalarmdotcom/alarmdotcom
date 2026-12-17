@@ -24,6 +24,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .camera_api import CameraInventoryNotProvided, CameraInventoryResponseError
@@ -198,6 +199,13 @@ async def async_get_config_entry_diagnostics(
 
     return async_redact_data(
         {
+            "hub_inventory": {
+                "integration_entries": len(hass.config_entries.async_entries(DOMAIN)),
+                "service_hubs_for_this_entry": sum(
+                    device.entry_type == dr.DeviceEntryType.SERVICE and device.model == "Security System"
+                    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+                ),
+            },
             "config_entry": {
                 "data": dict(entry.data),
                 "options": dict(entry.options),

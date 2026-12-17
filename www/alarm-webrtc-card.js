@@ -45,6 +45,9 @@ class AlarmWebRTCCard extends HTMLElement {
     this._retryCount = 0;
     this._maxRetries = 5;
     this._retryDelayMs = 4000;
+    this._stableTimer = null;
+    this._retryWindow = [];
+    this._wasRemoved = false;
     this._remoteCandidates = new WeakMap();
     this.pc = null;
     this.ws = null;
@@ -117,7 +120,7 @@ class AlarmWebRTCCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     const entityId = this.config?.entity;
-    if (!entityId) return;
+    if (!entityId || !this.isConnected) return;
 
     this._entityId = entityId;
 
@@ -150,15 +153,12 @@ class AlarmWebRTCCard extends HTMLElement {
     );
 
     if (!isValid) {
-      if (!this._requesting && !this._connecting) {
+      if (!this._requesting && !this._connecting && !this._retryTimer && this._retryCount < this._maxRetries) {
         this._requestTokens("No valid config");
       }
       return;
     }
 
-    const hasNoCurrentConfig = !this._currentConfig;
-    const isNewConfig =
-      JSON.stringify(config) !== JSON.stringify(this._currentConfig);
     const streamTypeChanged =
       config?.streamType !== this._currentConfig?.streamType;
 
@@ -170,8 +170,7 @@ class AlarmWebRTCCard extends HTMLElement {
 
     const shouldStartFresh =
       !this._connected &&
-      !this._connecting &&
-      (hasNoCurrentConfig || isNewConfig || streamTypeChanged);
+      !this._connecting;
 
     const shouldRestart =
       isStructuralChange &&
@@ -251,6 +250,7 @@ class AlarmWebRTCCard extends HTMLElement {
     this.querySelector("#reconnect-btn").addEventListener("click", () => {
       this._log("Manual reconnect");
       this._retryCount = 0;
+      this._retryWindow = [];
       this._requesting = false;
       this._connecting = false;
       this._connected = false;
@@ -266,15 +266,29 @@ class AlarmWebRTCCard extends HTMLElement {
   }
 
   _scheduleRetry(reason) {
-    if (this._retryTimer) return;
+    if (this._retryTimer || !this.isConnected) return;
 
-    if (this._retryCount >= this._maxRetries) {
+    // A retry starts a new session, never a replay of rejected credentials.
+    // Invalidate pending callbacks before closing either transport.
+    clearTimeout(this._requestTimeout);
+    this._requestSerial += 1;
+    this._requesting = false;
+    this._secureConfig = null;
+    this._teardownStream();
+
+    // Also limit repeated short-lived successes: they must not turn a kiosk
+    // into an endless reconnect loop by continually renewing its retry budget.
+    const now = Date.now();
+    this._retryWindow = this._retryWindow.filter((at) => now - at < 10 * 60 * 1000);
+    if (this._retryCount >= this._maxRetries || this._retryWindow.length >= 10) {
+      this._retryCount = this._maxRetries;
       this._log("Max retries reached", reason);
       this._showReconnectButton(`Stream unavailable (${reason})`);
       return;
     }
 
     this._retryCount += 1;
+    this._retryWindow.push(now);
     this._log(
       `Scheduling retry ${this._retryCount}/${this._maxRetries} in ${this._retryDelayMs}ms`,
       reason
@@ -289,7 +303,7 @@ class AlarmWebRTCCard extends HTMLElement {
   }
 
   _requestTokens(reason) {
-    if (this._requesting) return;
+    if (this._requesting || !this.isConnected) return;
 
     this._log("Requesting tokens", reason);
     this._requesting = true;
@@ -332,6 +346,8 @@ class AlarmWebRTCCard extends HTMLElement {
   _teardownStream(resetConfig = true) {
     // Invalidate old callbacks before closing: a late close must not kill a replacement stream.
     this._streamGeneration += 1;
+    clearTimeout(this._stableTimer);
+    this._stableTimer = null;
     if (this._janusKeepalive) {
       clearInterval(this._janusKeepalive);
       this._janusKeepalive = null;
@@ -370,7 +386,20 @@ class AlarmWebRTCCard extends HTMLElement {
     this._connected = true;
     this._connecting = false;
     this._requesting = false;
-    this._retryCount = 0;
+    // Receiving a track is not proof of a stable stream. Brief connections
+    // used to reset the counter immediately, repeating "1/5" forever (#177).
+    if (!this._stableTimer) {
+      const generation = this._streamGeneration;
+      this._stableTimer = setTimeout(() => {
+        if (generation !== this._streamGeneration) return;
+        this._stableTimer = null;
+        if (generation === this._streamGeneration && this._connected && this.isConnected &&
+            (this.pc?.connectionState === "connected" ||
+             ["connected", "completed"].includes(this.pc?.iceConnectionState))) {
+          this._retryCount = 0;
+        }
+      }, 30000);
+    }
 
     clearTimeout(this._requestTimeout);
 
@@ -507,6 +536,12 @@ class AlarmWebRTCCard extends HTMLElement {
       try {
         data = JSON.parse(msg.data);
       } catch {
+        return;
+      }
+
+      if (data.error) {
+        // Use a fixed reason: server errors may include sensitive session data.
+        this._scheduleRetry("Signaling rejected session");
         return;
       }
 
@@ -949,6 +984,13 @@ class AlarmWebRTCCard extends HTMLElement {
     this._disconnectGrace = null;
     const video = this.querySelector("video");
     if (video?.srcObject && video.paused) video.play().catch(() => {});
+    // A genuine dashboard return gets a fresh retry budget. Reparenting an
+    // active stream during rotation must keep its existing session intact.
+    if (this._wasRemoved) {
+      this._retryCount = 0;
+      this._retryWindow = [];
+      this._wasRemoved = false;
+    }
     if (this._hass) this.hass = this._hass;
   }
 
@@ -957,6 +999,7 @@ class AlarmWebRTCCard extends HTMLElement {
     this._disconnectGrace = setTimeout(() => {
       this._disconnectGrace = null;
       if (this.isConnected) return;
+      this._wasRemoved = true;
       clearTimeout(this._requestTimeout);
       clearTimeout(this._retryTimer);
       this._retryTimer = null;

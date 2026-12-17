@@ -269,6 +269,8 @@ async def test_first_connection_and_planned_replacements_reconcile(monkeypatch: 
 
     client = WebSocketClient(MagicMock())
     client._authenticate = AsyncMock(return_value=None)
+    client._token = "synthetic-token"
+    client._ws_endpoint = "wss://socket.example.test"
     connects: list[str] = []
 
     @contextlib.asynccontextmanager

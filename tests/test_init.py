@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
@@ -71,6 +72,91 @@ async def test_setup_entry_success(
 
     assert result is True
     assert entry.state == ConfigEntryState.LOADED
+    mock_hub.initialize.assert_awaited_once()
+
+
+async def test_concurrent_entries_register_camera_card_once(
+    hass: HomeAssistant, mock_hub: MagicMock, mock_camera_session: MagicMock
+) -> None:
+    """Concurrent entries share one static route and one Lovelace resource."""
+    entries = [
+        MockConfigEntry(domain=DOMAIN, unique_id=f"system-{index}", data=VALID_DATA)
+        for index in range(2)
+    ]
+    for entry in entries:
+        entry.add_to_hass(hass)
+
+    async def register_static_paths(_paths: list[StaticPathConfig]) -> None:
+        """Yield as the real HTTP registration does while inspecting files."""
+        await asyncio.sleep(0)
+
+    http = MagicMock()
+    http.async_register_static_paths = AsyncMock(side_effect=register_static_paths)
+    resources = MagicMock()
+    resources.async_load = AsyncMock()
+    resources.async_items.return_value = []
+    resources.async_create_item = AsyncMock()
+
+    with (
+        patch.object(hass, "http", http),
+        patch.dict(hass.data, {"lovelace": MagicMock(resources=resources)}),
+        patch("custom_components.alarmdotcom.async_register_webrtc"),
+        patch("custom_components.alarmdotcom.ActivityFeedTracker"),
+        patch("custom_components.alarmdotcom.AlarmHub", return_value=mock_hub),
+        patch(
+            "custom_components.alarmdotcom.AlarmCameraSession.from_alarm_bridge",
+            return_value=mock_camera_session,
+        ),
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_forward_entry_setups",
+            return_value=True,
+        ),
+    ):
+        results = await asyncio.gather(
+            *(component.async_setup_entry(hass, entry) for entry in entries)
+        )
+
+    assert results == [True, True]
+    http.async_register_static_paths.assert_awaited_once()
+    resources.async_create_item.assert_awaited_once_with(
+        {"url": "/alarmdotcom/alarm-webrtc-card.js", "res_type": "module"}
+    )
+    assert mock_hub.initialize.await_count == 2
+
+
+async def test_camera_card_registration_failure_can_retry(
+    hass: HomeAssistant, mock_hub: MagicMock, mock_camera_session: MagicMock
+) -> None:
+    """A failed static registration must not mark the shared route as ready."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="12345", data=VALID_DATA)
+    entry.add_to_hass(hass)
+    http = MagicMock()
+    http.async_register_static_paths = AsyncMock(
+        side_effect=[OSError("Static registration failed"), None]
+    )
+
+    with (
+        patch.object(hass, "http", http),
+        patch("custom_components.alarmdotcom.async_register_webrtc"),
+        patch("custom_components.alarmdotcom.ActivityFeedTracker"),
+        patch("custom_components.alarmdotcom.AlarmHub", return_value=mock_hub),
+        patch(
+            "custom_components.alarmdotcom.AlarmCameraSession.from_alarm_bridge",
+            return_value=mock_camera_session,
+        ),
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_forward_entry_setups",
+            return_value=True,
+        ),
+    ):
+        with pytest.raises(OSError, match="Static registration failed"):
+            await component.async_setup_entry(hass, entry)
+        assert not hass.data.get(DOMAIN + "_card_static_registered")
+        mock_hub.initialize.assert_not_awaited()
+        assert await component.async_setup_entry(hass, entry) is True
+
+    assert http.async_register_static_paths.await_count == 2
+    assert hass.data[DOMAIN + "_card_static_registered"] is True
     mock_hub.initialize.assert_awaited_once()
 
 

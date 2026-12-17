@@ -386,9 +386,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
             if count < self._missing_refreshes_before_removal:
                 self._missing_refreshes[missing_resource_id] = count
                 log.warning(
-                    "[%s] %s was missing from Alarm.com's response (%s of %s before it is removed).",
+                    "[%s] A resource was missing from Alarm.com's response (%s of %s before it is removed).",
                     self.resource_type.name,
-                    missing_resource_id,
                     count,
                     self._missing_refreshes_before_removal,
                 )
@@ -407,9 +406,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
             return False
 
         log.debug(
-            "[%s] Keeping event state for %s; the refresh was requested before the event arrived.",
+            "[%s] Keeping event state; the refresh was requested before the event arrived.",
             self.resource_type.name,
-            resource_id,
         )
         return True
 
@@ -553,13 +551,9 @@ class BaseController(ABC, Generic[AdcResourceT]):
         try:
             new_adc_resource = self._resource_class(resource)
             new_adc_resource = await self._inject_attributes(new_adc_resource)
-        except Exception:
-            log.exception(
-                "[%s] Failed to instantiate %s, %s. Moving on...",
-                self.resource_type.name,
-                resource.type,
-                resource.id,
-            )
+        except Exception as error:
+            log.error("[%s] Failed to instantiate resource (%s); values omitted.",
+                      self.resource_type.name, type(error).__name__)
             return None
 
         # Check whether any underlying data has changed. We instantiate first (above) since we only
@@ -576,21 +570,15 @@ class BaseController(ABC, Generic[AdcResourceT]):
         try:
             self._has_no_devices = False
             self._resources.update({resource.id: new_adc_resource})
-        except Exception:
-            log.exception(
-                "[%s] Failed to instantiate %s, %s. Moving on...",
-                self.resource_type.name,
-                resource.type,
-                resource.id,
-            )
+        except Exception as error:
+            log.error("[%s] Failed to instantiate resource (%s); values omitted.",
+                      self.resource_type.name, type(error).__name__)
             return None
 
         if existing_adc_resource:
             log.debug(
-                "[%s] Updated %s %s.",
+                "[%s] Updated resource.",
                 self.resource_type.name,
-                resource.id,
-                getattr(new_adc_resource.attributes, "description", ""),
             )
             self._bridge.events.publish(
                 ResourceEventMessage(
@@ -601,10 +589,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
             )
         else:
             log.debug(
-                "[%s] Registered %s %s.",
+                "[%s] Registered resource.",
                 self.resource_type.name,
-                resource.id,
-                getattr(new_adc_resource.attributes, "description", ""),
             )
             self._bridge.events.publish(
                 ResourceEventMessage(
@@ -619,7 +605,7 @@ class BaseController(ABC, Generic[AdcResourceT]):
     async def _unregister_resource(self, resource_id: str) -> None:
         """Remove resource from registry and notify subscribers."""
 
-        log.debug("[%s] Unregistering %s...", self.resource_type.name, resource_id)
+        log.debug("[%s] Unregistering resource.", self.resource_type.name)
 
         resource = self._resources.pop(resource_id, None)
 

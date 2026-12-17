@@ -8,10 +8,25 @@
 
 ---
 
+## 2026.12.17b0 (beta)
+
+- Include stable 2026.12.16 fixes, duplicate hub prevention, legacy MJPEG playback, WebSocket recovery, refresh diagnostics and camera retry improvements. Thanks to @Wheemer, @thrundle-1701 and @southpas1966.
+- [Release notes](release-notes/2026.12.17b0.md)
+
+## 2026.12.16
+
+- Register the shared camera card once during concurrent setup. Thanks to @thrundle-1701 for [#595](https://github.com/pyalarmdotcom/alarmdotcom/pull/595).
+- [Release notes](release-notes/2026.12.16.md)
+
 ## 2026.12.15b0 (beta)
 
 - Merge @Wheemer's setup/water discovery, thermostat commands and remote temperature/humidity sensor contributions (#221, #225, #226).
 - [Release notes](release-notes/2026.12.15b0.md)
+
+## 2026.12.14
+
+- Share camera inventory failures and handle successful omitted video inventories without startup warnings or entity removal (#587). Thanks @Wheemer and @owine.
+- [Release notes](release-notes/2026.12.14.md)
 
 ## 2026.12.13b2 (beta)
 

@@ -18,10 +18,11 @@ from __future__ import annotations
 import custom_components.alarmdotcom  # noqa: F401
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from _pyalarmdotcomajax.websocket import client as ws_module
 from _pyalarmdotcomajax.websocket.client import WebSocketClient, WebSocketState
 
 
@@ -38,24 +39,30 @@ def _client() -> WebSocketClient:
 
 
 async def _run_briefly(client: WebSocketClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """
-    Let _keep_alive run its loop, then stop it.
+    """Wait for an actual keepalive cycle instead of a scheduler-speed assumption."""
+    monkeypatch.setattr(ws_module, "KEEP_ALIVE_SIGNAL_INTERVAL_S", 0.001)
+    progressed = asyncio.Event()
 
-    The interval constant is patched rather than asyncio.sleep itself: the
-    client module's `asyncio` is the real module, so patching sleep through it
-    would patch it for the whole test session, not just this loop. It is
-    shortened, not zeroed - the loop divides by it.
-    """
-    monkeypatch.setattr(
-        "_pyalarmdotcomajax.websocket.client.KEEP_ALIVE_SIGNAL_INTERVAL_S", 0.001
-    )
+    async def logged_in() -> bool:
+        progressed.set()
+        return True
 
-    task = asyncio.create_task(client._keep_alive())
-    await asyncio.sleep(0.01)
-    task.cancel()
+    client._bridge.is_logged_in.side_effect = logged_in
+    original_debug = ws_module.log.debug
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    def observe_debug(message: str, *args: object, **kwargs: object) -> None:
+        if message == "[KEEP ALIVE] Skipping keep alive.":
+            progressed.set()
+        original_debug(message, *args, **kwargs)
+
+    with patch.object(ws_module.log, "debug", side_effect=observe_debug):
+        task = asyncio.create_task(client._keep_alive())
+        try:
+            await asyncio.wait_for(progressed.wait(), timeout=2)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
 
 @pytest.mark.parametrize(

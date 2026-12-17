@@ -11,6 +11,7 @@ from typing import Any
 import _pyalarmdotcomajax as pyadc
 import aiohttp
 from _pyalarmdotcomajax import AlarmBridge
+from _pyalarmdotcomajax.websocket.client import WS_CONNECT_TIMEOUT_S, WS_UPGRADE_READ_TIMEOUT_S
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -28,6 +29,7 @@ from .const import (
     PLATFORMS,
     PROVIDER_TELUS,
 )
+from .websocket_timing import create_websocket_trace_config, timed_websocket_connect
 
 log = logging.getLogger(__name__)
 
@@ -45,21 +47,18 @@ WS_MAX_RECONNECT_ATTEMPTS = 5
 # sessions out. Between two such reconnects the periodic refresh simply tries again later.
 REFRESH_AUTH_RECONNECT_MIN_INTERVAL_S = 10 * 60
 
-WS_HEARTBEAT_INTERVAL = 60  # seconds
-
 
 # Sign-in plus the first full device load. Some provider paths take tens of seconds per sign-in read (issue #157);
 # the old 10s bound turned a slow but working connection into an endless setup retry.
 INITIALIZE_TIMEOUT_S = 300
 
-class _AlarmBridgeWithHeartbeat(AlarmBridge):
-    """
-    AlarmBridge subclass that injects a WebSocket heartbeat.
+class _HAAlarmBridge(AlarmBridge):
+    """Apply HA socket policies with app-style automatic ping disabled."""
 
-    aiohttp will send a PING frame every WS_HEARTBEAT_INTERVAL seconds and
-    close the connection if no PONG is received, triggering reconnection.
-    This catches silent drops that the library's HTTP-based keep-alive misses.
-    """
+    def __init__(self, *args: Any, hass: HomeAssistant, **kwargs: Any) -> None:
+        """Retain HA's session factory for connection-specific HTTP budgets."""
+        super().__init__(*args, **kwargs)
+        self._hass = hass
 
     @contextlib.asynccontextmanager
     async def ws_connect(self, url: str, **kwargs: Any) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
@@ -67,9 +66,34 @@ class _AlarmBridgeWithHeartbeat(AlarmBridge):
             raise pyadc.NotInitialized(
                 "Cannot initiate WebSocket connection without an existing session."
             )
-        kwargs.setdefault("heartbeat", WS_HEARTBEAT_INTERVAL)
-        async with self._websession.ws_connect(url, **kwargs) as res:
-            yield res
+        if self._websession.closed or self._websession.connector is None:
+            raise pyadc.NotInitialized("Cannot initiate WebSocket connection with a closed session.")
+        # Both app clients use pingInterval=0. Keep automatic client PINGs
+        # disabled while retaining automatic PONG replies to server PINGs.
+        kwargs.setdefault("heartbeat", None)
+        kwargs.setdefault("autoping", True)
+        # ws_connect(timeout=...) controls WebSocket close/receive behavior,
+        # not HTTP connect/read deadlines. Isolate the HTTP budget in a borrowed-
+        # connector session; never mutate the shared REST session's timeout.
+        socket_session = async_create_clientsession(
+            self._hass, auto_cleanup=False, connector_owner=False,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+            cookie_jar=self._websession.cookie_jar,
+            headers=self._websession.headers,
+            auth=self._websession.auth,
+            trust_env=self._websession.trust_env,
+            trace_configs=[create_websocket_trace_config()],
+        )
+        try:
+            async with timed_websocket_connect(socket_session, url, **kwargs) as res:
+                yield res
+        finally:
+            # HA owns the shared connector. Detach only this short-lived client
+            # after its WebSocket response context has closed.
+            socket_session.detach()
 
 
 class AlarmHub:
@@ -80,7 +104,8 @@ class AlarmHub:
         self.hass: HomeAssistant = hass
         self.config_entry: ConfigEntry = config_entry
 
-        self.api = _AlarmBridgeWithHeartbeat(
+        self.api = _HAAlarmBridge(
+            hass=hass,
             username=config_entry.data[CONF_USERNAME],
             password=config_entry.data[CONF_PASSWORD],
             mfa_token=config_entry.data.get(CONF_MFA_TOKEN),
@@ -111,7 +136,7 @@ class AlarmHub:
             )
             return False
         except Exception as err:
-            log.error("Unexpected error during Alarm.com login: %s", err)
+            log.error("Unexpected error during Alarm.com login (%s).", type(err).__name__)
             return False
 
         return True
@@ -150,7 +175,7 @@ class AlarmHub:
             # Returning False here left the entry "Loaded" with no websocket, no periodic refresh and no retry
             # (async_setup_entry ignores the return value). Not-ready makes Home Assistant retry setup with backoff,
             # which is what a dropped connection or DNS failure during a reboot needs.
-            log.exception("Unexpected error during Alarm.com initialization.")
+            log.error("Unexpected error during Alarm.com initialization (%s).", type(err).__name__)
             raise ConfigEntryNotReady("Unexpected error while connecting to Alarm.com.") from err
         finally:
             if not setup_ok:
@@ -177,6 +202,12 @@ class AlarmHub:
 
         self.close_jobs.append(self.config_entry.add_update_listener(_update_listener))
 
+        self._reconnect_attempts = 0
+        return True
+
+    @callback
+    def register_system_device(self) -> None:
+        """Register the system device only after this entry has claimed ownership."""
         device_registry = dr.async_get(self.hass)
         device_registry.async_get_or_create(
             config_entry_id=self.config_entry.entry_id,
@@ -186,9 +217,6 @@ class AlarmHub:
             entry_type=dr.DeviceEntryType.SERVICE,
             model="Security System",
         )
-
-        self._reconnect_attempts = 0
-        return True
 
     @callback
     def _remove_deleted_device(self, message: pyadc.EventBrokerMessage) -> None:
@@ -207,7 +235,7 @@ class AlarmHub:
         if device is None or device.entry_type == dr.DeviceEntryType.SERVICE:
             return
 
-        log.info("Alarm.com no longer lists %s; removing device %s.", message.id, device.name_by_user or device.name)
+        log.info("Alarm.com no longer lists a device; removing its registry entry.")
         device_registry.async_remove_device(device.id)
 
     @callback
@@ -236,7 +264,7 @@ class AlarmHub:
                 self._update_availability()
         except pyadc.NotAuthorized as err:
             # 406/423: an endpoint this account may not use. The session is fine, so logging in again cannot help.
-            log.debug("Alarm.com: periodic refresh refused by Alarm.com: %s", err)
+            log.debug("Alarm.com: periodic refresh refused by Alarm.com (%s).", type(err).__name__)
         except pyadc.AuthenticationException:
             self._refresh_auth_failed = True
             self._update_availability()
@@ -254,7 +282,7 @@ class AlarmHub:
             log.warning("Alarm.com: periodic refresh failed — auth error. Will attempt reconnect.")
             await self._async_handle_ws_death()
         except Exception as err:
-            log.warning("Alarm.com: periodic refresh failed: %s", err)
+            log.warning("Alarm.com: periodic refresh failed (%s).", type(err).__name__)
 
     async def _ws_state_handler(self, message: pyadc.EventBrokerMessage) -> None:
         """Handle websocket state changes with automatic reconnect."""
@@ -330,7 +358,7 @@ class AlarmHub:
                 log.warning(
                     "Alarm.com: reconnect attempt %d failed: %s",
                     self._reconnect_attempts,
-                    err,
+                    type(err).__name__,
                 )
             else:
                 self._ws_dead = False

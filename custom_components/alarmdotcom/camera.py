@@ -1,4 +1,4 @@
-"""Camera platform for Alarm.com (WebRTC)."""
+"""Camera platform for Alarm.com (WebRTC and legacy MJPEG)."""
 from __future__ import annotations
 
 import asyncio
@@ -8,6 +8,8 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
+from aiohttp import web
+from aiohttp.helpers import parse_mimetype
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
@@ -90,7 +92,7 @@ async def async_setup_entry(
 
 
 class AlarmDotComCamera(Camera):
-    """Alarm.com WebRTC Camera entity."""
+    """Alarm.com WebRTC and MJPEG camera entity."""
 
     _attr_has_entity_name = False
     _attr_supported_features = CameraEntityFeature.ON_OFF
@@ -118,6 +120,10 @@ class AlarmDotComCamera(Camera):
         self._attr_unique_id = f"{entry_id}_camera_{self._id}"
         self._attr_name = self._name
         self._webrtc_config: dict | None = None
+        self._mjpeg_available = False
+        self._mjpeg_tasks: set[asyncio.Task] = set()
+        self._stream_generation = 0
+        self._turned_off = False
         self._empty_streams = 0
         self._retry_stream_after = 0.0
         self._last_empty_stream_warning: float | None = None
@@ -150,14 +156,19 @@ class AlarmDotComCamera(Camera):
 
     async def async_will_remove_from_hass(self) -> None:
         """Cancel periodic refresh when entity is removed."""
-        self.hass.data.get(DOMAIN + '_camera_entities', {}).pop(self.entity_id, None)
+        self._turned_off = True
+        self._stream_generation += 1
+        self._mjpeg_available = False
+        self._webrtc_config = None
         if self._remove_refresh is not None:
             self._remove_refresh()
             self._remove_refresh = None
+        await self._async_stop_mjpeg_streams()
+        self.hass.data.get(DOMAIN + '_camera_entities', {}).pop(self.entity_id, None)
 
     async def _async_refresh_tokens(self, _now: Any = None) -> None:
         """Back off repeated empty background requests. Browser opens always fetch."""
-        if monotonic() < self._retry_stream_after:
+        if self._turned_off or monotonic() < self._retry_stream_after:
             return
         _LOGGER.debug("Refreshing WebRTC tokens for camera %s", self._id)
         await self._fetch_stream_info()
@@ -175,11 +186,14 @@ class AlarmDotComCamera(Camera):
             return
 
         async with self._fetch_lock:
+            stream_generation = self._stream_generation
             try:
                 login_generation = self._session.session_generation
                 config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport)
 
             except aiohttp.ClientResponseError as err:
+                if stream_generation != self._stream_generation:
+                    return
                 if err.status in (401, 403):
                     _LOGGER.info(
                         "WebRTC auth failure for camera %s (HTTP %s), checking authentication.",
@@ -203,14 +217,19 @@ class AlarmDotComCamera(Camera):
                                 login_generation
                             )
 
+                        if stream_generation != self._stream_generation:
+                            return
                         config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport)
 
                     except Exception as retry_err:
+                        if stream_generation != self._stream_generation:
+                            return
                         _LOGGER.error(
                             "WebRTC auth recovery failed for camera %s: %s",
                             self._id,
                             type(retry_err).__name__,
                         )
+                        self._mjpeg_available = False
                         self._webrtc_config = None
                         self.async_write_ha_state()
                         return
@@ -220,19 +239,26 @@ class AlarmDotComCamera(Camera):
                         self._id,
                         err.status,
                     )
+                    self._mjpeg_available = False
                     self._webrtc_config = None
                     self.async_write_ha_state()
                     return
 
             except Exception as err:
+                if stream_generation != self._stream_generation:
+                    return
                 _LOGGER.error(
                     "WebRTC token fetch error (%s)",
                     type(err).__name__,
                 )
+                self._mjpeg_available = False
                 self._webrtc_config = None
                 self.async_write_ha_state()
                 return
 
+            if stream_generation != self._stream_generation:
+                return
+            self._mjpeg_available = bool(config and config.get("streamType") == "mjpeg")
             if not config:
                 now = monotonic()
                 self._empty_streams = min(5, self._empty_streams + 1)
@@ -240,11 +266,16 @@ class AlarmDotComCamera(Camera):
                 self._retry_stream_after = now + min(7200, interval * 2 ** (self._empty_streams - 1))
                 if (self._last_empty_stream_warning is None
                         or now - self._last_empty_stream_warning >= 1800):
-                    _LOGGER.warning("Empty stream info returned for camera %s", self._id)
+                    _LOGGER.warning(
+                        "Empty stream info returned for camera. Background retry eligible in %.0f seconds. "
+                        "Opening the Alarm.com WebRTC card requests fresh stream information.",
+                        self._retry_stream_after - now,
+                    )
                     self._last_empty_stream_warning = now
+                self._mjpeg_available = False
                 self._webrtc_config = None
             else:
-                self._webrtc_config = config
+                self._webrtc_config = None if self._mjpeg_available else config
                 self._empty_streams = 0
                 self._retry_stream_after = 0.0
                 self._last_empty_stream_warning = None
@@ -254,8 +285,8 @@ class AlarmDotComCamera(Camera):
 
     @property
     def is_on(self) -> bool:
-        """Return true if we have a valid WebRTC config."""
-        return self._webrtc_config is not None
+        """Return true if a supported stream is available."""
+        return self._mjpeg_available or self._webrtc_config is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -270,6 +301,8 @@ class AlarmDotComCamera(Camera):
         stream. Dashboard reconnects must not depend on the periodic refresh.
         Concurrent callers share a fetch already in progress for this camera.
         """
+        if self._turned_off:
+            return None
         await self._fetch_stream_info()
         return self._webrtc_config
 
@@ -277,21 +310,90 @@ class AlarmDotComCamera(Camera):
         """
         Return a native HA stream source.
 
-        Alarm.com cameras use WebRTC configuration retrieved via an
-        authenticated websocket command, not a native HLS or RTSP URL.
-        Returning None prevents Home Assistant from treating the config dict
-        like a native stream object.
+        WebRTC uses the authenticated configuration command; legacy MJPEG
+        uses handle_async_mjpeg_stream. Keep signed URLs out of native stream
+        sources and frontend state.
         """
         return None
 
     async def async_turn_on(self) -> None:
-        """Fetch fresh WebRTC tokens on demand."""
+        """Enable the camera and fetch fresh stream metadata."""
+        self._turned_off = False
         await self._fetch_stream_info()
 
     async def async_turn_off(self) -> None:
-        """Clear the WebRTC config."""
+        """Disable the camera and close active MJPEG viewers."""
+        self._turned_off = True
+        self._stream_generation += 1
+        self._mjpeg_available = False
         self._webrtc_config = None
+        await self._async_stop_mjpeg_streams()
         self.async_write_ha_state()
+
+    async def _async_stop_mjpeg_streams(self) -> None:
+        """Close active viewers and in-flight requests on turn-off or unload."""
+        tasks = self._mjpeg_tasks - {asyncio.current_task()}
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def handle_async_mjpeg_stream(self, request: web.Request) -> web.StreamResponse | None:
+        """Relay legacy MJPEG through HA without sharing account credentials."""
+        if not self._mjpeg_available:
+            return await super().handle_async_mjpeg_stream(request)
+        task = asyncio.current_task()
+        if task is None:
+            return web.Response(status=503)
+        self._mjpeg_tasks.add(task)
+        response: web.StreamResponse | None = None
+        try:
+            generation = self._session.session_generation
+            try:
+                proxy = await self._session.get_mjpeg_url(self._id)
+            except aiohttp.ClientResponseError as err:
+                if err.status not in (401, 403):
+                    raise
+                if self._session.owns_session:
+                    await self._session.ensure_login(generation)
+                else:
+                    self._session = await self._session.repair_shared_session(generation)
+                proxy = await self._session.get_mjpeg_url(self._id)
+            if proxy is None:
+                return web.Response(status=502)
+            # The signed web URL is sufficient. Mobile APK proxy POSTs use a
+            # different protocol and must not be mixed into this GET request.
+            async with aiohttp.ClientSession(
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=30),
+                trust_env=False,
+            ) as client, client.get(proxy, allow_redirects=False) as upstream:
+                content_type = upstream.headers.get("Content-Type", "")
+                boundary = parse_mimetype(content_type).parameters.get("boundary", "")
+                if (upstream.status != 200 or upstream.content_type != "multipart/x-mixed-replace"
+                        or not boundary or len(boundary) > 70
+                        or any(ord(char) < 32 or ord(char) > 126 for char in boundary)):
+                    return web.Response(status=502)
+                relay = web.StreamResponse(headers={
+                    "Content-Type": content_type, "Cache-Control": "no-store",
+                })
+                await relay.prepare(request)
+                response = relay
+                async for chunk in upstream.content.iter_chunked(16384):
+                    await response.write(chunk)
+                return response
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            # Exception messages may contain signed URLs. Once headers are
+            # sent, terminate this response instead of trying to send a 502.
+            _LOGGER.debug("MJPEG stream ended (%s)", type(err).__name__)
+            if response is not None:
+                response.force_close()
+                return response
+            return web.Response(status=502)
+        finally:
+            self._mjpeg_tasks.discard(task)
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None

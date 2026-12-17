@@ -266,7 +266,6 @@ async def test_a_stalled_rotation_takes_the_reconnect_path(
     """Report which stage stalled and reconnect after a failed planned rotation."""
     monkeypatch.setattr(ws_client, "WS_TOKEN_LIFETIME_S", 0.01)
     monkeypatch.setattr(ws_client, "WS_TOKEN_FETCH_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(ws_client, "WS_CONNECT_TIMEOUT_S", 0.05)
     caplog.set_level("DEBUG", logger=ws_client.__name__)
     monkeypatch.setattr(ws_client.random, "random", lambda: 0.0)
 
@@ -286,7 +285,8 @@ async def test_a_stalled_rotation_takes_the_reconnect_path(
     @contextlib.asynccontextmanager
     async def fake_ws_connect(_url: str, **_kwargs: Any) -> Any:
         if token_calls == 2 and stage == "handshake":
-            await asyncio.sleep(3600)
+            async with asyncio.timeout(0.05):
+                await asyncio.sleep(3600)
         yield MagicMock(close_code=None)
 
     bridge.get = fake_get
@@ -339,11 +339,11 @@ async def test_a_network_error_during_setup_is_retried(hass: HomeAssistant) -> N
 
     with (
         patch(
-            "custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat.initialize",
+            "custom_components.alarmdotcom.hub._HAAlarmBridge.initialize",
             AsyncMock(side_effect=aiohttp.ServerDisconnectedError()),
         ),
         patch(
-            "custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat.start_event_monitoring",
+            "custom_components.alarmdotcom.hub._HAAlarmBridge.start_event_monitoring",
             AsyncMock(),
         ),
         patch(

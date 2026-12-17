@@ -318,3 +318,10 @@ test("a rejected queued candidate does not discard the remaining candidates", as
   await card._setRemoteDescription(pc, { type: "offer", sdp: "fixture" }, card._streamGeneration);
   assert.equal(received[0], good);
 });
+
+test("manual and bundled camera cards ship the same retry behavior", () => {
+  assert.equal(
+    fs.readFileSync("www/alarm-webrtc-card.js", "utf8"),
+    fs.readFileSync("custom_components/alarmdotcom/www/alarm-webrtc-card.js", "utf8"),
+  );
+});

@@ -99,6 +99,7 @@ async def async_setup_entry(
         *battery_summary_entities,
         *auto_off_summary_entities,
         *activity_feed_entities,
+        AdcRefreshErrorSensor(hub),
     ]
     async_add_entities(all_entities)
 
@@ -275,6 +276,28 @@ class AdcSensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], SensorEntity
                 if resource is not None:
                     self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS if resource.attributes.uses_celsius else UnitOfTemperature.FAHRENHEIT
             self._attr_native_value = self.entity_description.native_value_fn(self.hub, self.resource_id)
+
+
+class AdcRefreshErrorSensor(SensorEntity):
+    """Report controller failures from the most recent completed full refresh."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Last refresh errors"
+    _attr_should_poll = True
+
+    def __init__(self, hub: AlarmHub) -> None:
+        """Attach the diagnostic to the existing system device."""
+        self.hub = hub
+        self._attr_unique_id = f"{hub.config_entry.entry_id}_last_refresh_errors"
+        system_id = getattr(hub.api.active_system, "id", None)
+        if isinstance(system_id, str) and system_id:
+            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, system_id)})
+
+    async def async_update(self) -> None:
+        """Sample the cached count without issuing another cloud request."""
+        api = self.hub.api
+        self._attr_native_value = api.last_refresh_errors if api.has_completed_refresh else None
 
 
 class AdcBatterySummarySensor(SensorEntity):

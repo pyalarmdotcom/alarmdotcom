@@ -86,6 +86,7 @@ async def test_config_entry_diagnostics_redacts_credentials(hass, mock_hub_with_
 
     result = await async_get_config_entry_diagnostics(hass, entry)
 
+    assert result["hub_inventory"] == {"integration_entries": 1, "service_hubs_for_this_entry": 0}
     assert result["config_entry"]["data"]["username"] == "**REDACTED**"
     assert result["config_entry"]["data"]["password"] == "**REDACTED**"
 

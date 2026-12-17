@@ -115,6 +115,8 @@ from _pyalarmdotcomajax.models.jsonapi import (
     SuccessDocument,
 )
 from _pyalarmdotcomajax.websocket.client import (
+    WS_CONNECT_TIMEOUT_S,
+    WS_UPGRADE_READ_TIMEOUT_S,
     ConnectionEvent,
     WebSocketClient,
     WebSocketState,
@@ -279,6 +281,7 @@ class AlarmBridge:
             self, username, password, mfa_token
         )
         self.last_refresh_errors = 0
+        self.has_completed_refresh = False
         self.reconcile_failures = 0
         self._ws_controller = WebSocketClient(self)
 
@@ -567,7 +570,7 @@ class AlarmBridge:
         )
         device_ids_by_type[type(self._water_sensors)] = sorted(water_ids)
 
-        log.debug("Discovered device IDs by type: %s", device_ids_by_type)
+        log.debug("Discovered device counts by type: %s", {kind: len(ids) for kind, ids in device_ids_by_type.items()})
 
         # 3. Initialize device controllers with discovered device IDs (or empty list)
         init_tasks = []
@@ -663,8 +666,8 @@ class AlarmBridge:
                     )
                     await self._lights._refresh(pre_fetched=light_resources)  # noqa: SLF001
                     log.info("ID-scoped light discovery registered %d lights.", len(self._lights.items))
-                except Exception:
-                    log.exception("ID-scoped light discovery failed.")
+                except Exception as error:
+                    log.warning("ID-scoped light discovery failed (%s).", type(error).__name__)
             else:
                 # Preserve unscoped discovery for accounts where it works.
                 # Some providers return HTTP 423, which is nonfatal.
@@ -704,6 +707,7 @@ class AlarmBridge:
 
         results = await asyncio.gather(*refresh_tasks, return_exceptions=True)
         self.last_refresh_errors = sum(isinstance(result, Exception) for result in results)
+        self.has_completed_refresh = True
 
         # One controller failing must not stop the others, but an authentication failure has to reach the
         # caller: it is how the hub learns that the session cannot be repaired and reauthentication is needed.
@@ -996,12 +1000,14 @@ class AlarmBridge:
     async def close(self) -> None:
         """Close connection and cleanup."""
 
-        self._ws_controller.stop()
+        await self._ws_controller.async_stop()
         self._partitions.cancel_state_rechecks()
 
-        if self._reconcile_task is not None and not self._reconcile_task.done():
+        if self._reconcile_task is not None and self._reconcile_task is not asyncio.current_task():
             self._reconcile_task.cancel()
+            await asyncio.gather(self._reconcile_task, return_exceptions=True)
         self._reconcile_task = None
+        await self.events.async_stop()
 
         if self._websession:
             if self._session_factory is None:
@@ -1156,8 +1162,23 @@ class AlarmBridge:
 
         # Don't generate/use GET/POST request headers. WebSocket connection uses token in place of cookies, etc.
 
-        async with self._websession.ws_connect(url, **kwargs) as res:
-            yield res
+        if self._websession.closed or self._websession.connector is None:
+            raise NotInitialized("Cannot initiate WebSocket connection with a closed session.")
+        # Isolate HTTP phase budgets without changing concurrent REST requests.
+        socket_session = aiohttp.ClientSession(
+            connector=self._websession.connector, connector_owner=False,
+            cookie_jar=self._websession.cookie_jar, headers=self._websession.headers,
+            auth=self._websession.auth, trust_env=self._websession.trust_env,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+        )
+        try:
+            async with socket_session.ws_connect(url, **kwargs) as res:
+                yield res
+        finally:
+            socket_session.detach()
 
     @overload
     async def request(
