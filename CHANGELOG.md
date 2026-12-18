@@ -8,6 +8,11 @@
 
 ---
 
+## 2026.12.18b0 (beta)
+
+- Thanks to @Wheemer for frozen WebRTC recovery and fresh native MJPEG viewer URLs (#232 and #233). WebSocket retry warnings now report the last failing stage and exception class.
+- [Release notes](release-notes/2026.12.18b0.md)
+
 ## 2026.12.17b0 (beta)
 
 - Include stable 2026.12.16 fixes, duplicate hub prevention, legacy MJPEG playback, WebSocket recovery, refresh diagnostics and camera retry improvements. Thanks to @Wheemer, @thrundle-1701 and @southpas1966.

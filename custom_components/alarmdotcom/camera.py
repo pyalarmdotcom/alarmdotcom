@@ -122,6 +122,7 @@ class AlarmDotComCamera(Camera):
         self._webrtc_config: dict | None = None
         self._mjpeg_available = False
         self._mjpeg_tasks: set[asyncio.Task] = set()
+        self._last_mjpeg_viewer_refresh = float("-inf")
         self._stream_generation = 0
         self._turned_off = False
         self._empty_streams = 0
@@ -338,6 +339,20 @@ class AlarmDotComCamera(Camera):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _refresh_mjpeg_viewer_url(self, token: str, generation: int, *, failed: bool) -> None:
+        """Invalidate an ended native stream through Camera's public token API."""
+        if (self._turned_off or generation != self._stream_generation
+                or self.hass is None or token != self.access_tokens[-1]):
+            return
+        now = monotonic()
+        if failed and now - self._last_mjpeg_viewer_refresh < 30:
+            return
+        # Core uses this same token/state update pair for native camera URLs.
+        # Old sibling closes retain their old token and cannot cascade updates.
+        self._last_mjpeg_viewer_refresh = now
+        self.async_update_token()
+        self.async_write_ha_state()
+
     async def handle_async_mjpeg_stream(self, request: web.Request) -> web.StreamResponse | None:
         """Relay legacy MJPEG through HA without sharing account credentials."""
         if not self._mjpeg_available:
@@ -346,6 +361,10 @@ class AlarmDotComCamera(Camera):
         if task is None:
             return web.Response(status=503)
         self._mjpeg_tasks.add(task)
+        request_token = request.query.get("token")
+        native_token = request_token if isinstance(request_token, str) else self.access_tokens[-1]
+        stream_generation = self._stream_generation
+        failed = False
         response: web.StreamResponse | None = None
         try:
             generation = self._session.session_generation
@@ -379,10 +398,16 @@ class AlarmDotComCamera(Camera):
                 })
                 await relay.prepare(request)
                 response = relay
+                failed = True
                 async for chunk in upstream.content.iter_chunked(16384):
-                    await response.write(chunk)
+                    try:
+                        await response.write(chunk)
+                    except (ConnectionResetError, BrokenPipeError):
+                        failed = False
+                        raise
                 return response
         except asyncio.CancelledError:
+            failed = False
             raise
         except Exception as err:
             # Exception messages may contain signed URLs. Once headers are
@@ -394,6 +419,8 @@ class AlarmDotComCamera(Camera):
             return web.Response(status=502)
         finally:
             self._mjpeg_tasks.discard(task)
+            if response is not None:
+                self._refresh_mjpeg_viewer_url(native_token, stream_generation, failed=failed)
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None

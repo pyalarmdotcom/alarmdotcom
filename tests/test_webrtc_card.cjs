@@ -6,12 +6,20 @@ const fs = require("node:fs");
 
 function loadCard() {
   const timers = new Map();
+  const delays = new Map();
+  const clock = { now: 1000000 };
   let serial = 0;
   let Card;
-  const document = {};
+  const listeners = new Map();
+  const document = {
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name, fn) => { if (listeners.get(name) === fn) listeners.delete(name); },
+  };
   const context = {
     HTMLElement: class {}, document, console,
-    setTimeout: (fn) => { timers.set(++serial, fn); return serial; },
+    Date: class extends Date { static now() { return clock.now; } },
+    performance: { now: () => clock.now },
+    setTimeout: (fn, delay) => { timers.set(++serial, fn); delays.set(serial, delay); return serial; },
     clearTimeout: (id) => timers.delete(id),
     clearInterval: () => {},
     customElements: { get: () => undefined, define: (_name, cls) => { Card = cls; } },
@@ -19,7 +27,7 @@ function loadCard() {
   vm.runInNewContext(fs.readFileSync("custom_components/alarmdotcom/www/alarm-webrtc-card.js", "utf8"), context);
   const card = new Card();
   card.isConnected = true;
-  return { card, timers, document, context };
+  return { card, timers, delays, clock, document, context, listeners };
 }
 
 test("rotation preserves the current stream and resumes the same video", () => {
@@ -215,14 +223,24 @@ test("brief connections cannot renew the retry budget indefinitely", () => {
   assert.equal(card._stableTimer, null);
 });
 
-test("retry count resets only after a stable live connection", () => {
-  const { card, timers } = loadCard();
+test("retry count resets only after a stable live connection", async () => {
+  const { card, timers, clock } = loadCard();
+  const video = { currentTime: 0, paused: false };
+  card.querySelector = () => video;
+  card._startLegacy = async () => {};
+  await card.startStream({});
   card._retryCount = 3;
   card.pc = { iceConnectionState: "connected", close() {} };
   card._markConnected();
   assert.equal(card._retryCount, 3);
+  for (let i = 0; i < 6; i++) {
+    clock.now += 5000;
+    video.currentTime += 5;
+    timers.get(card._mediaTimer)();
+  }
   timers.get(card._stableTimer)();
   assert.equal(card._retryCount, 0);
+  card._teardownStream();
 });
 
 test("late stability callback cannot reset a replacement stream's budget", () => {
@@ -324,4 +342,505 @@ test("manual and bundled camera cards ship the same retry behavior", () => {
     fs.readFileSync("www/alarm-webrtc-card.js", "utf8"),
     fs.readFileSync("custom_components/alarmdotcom/www/alarm-webrtc-card.js", "utf8"),
   );
+});
+
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} connected but frozen video requests a fresh bounded session`, async () => {
+    const { card, timers, clock } = loadCard();
+    const video = { currentTime: 1, paused: false };
+    card.querySelector = () => video;
+    card._startLegacy = card._startJanus = async () => {};
+    let retries = [];
+    card._scheduleRetry = (reason) => retries.push(reason);
+    await card.startStream({ streamType: transport });
+    card._connected = true;
+    clock.now += 35000;
+    timers.get(card._mediaTimer)();
+    assert.deepEqual(retries, ["Video stalled"]);
+  });
+}
+
+test("signaling open without media has a bounded startup deadline", async () => {
+  const { card, timers, clock } = loadCard();
+  card.querySelector = () => ({ currentTime: 0, paused: true });
+  card._startLegacy = async () => {};
+  let reason;
+  card._scheduleRetry = (value) => { reason = value; };
+  await card.startStream({});
+  clock.now += 35000;
+  timers.get(card._mediaTimer)();
+  assert.equal(reason, "Stream startup timeout");
+});
+
+test("advancing decoded frames keep a healthy long-running stream open", async () => {
+  const { card, timers, clock } = loadCard();
+  let frames = 0;
+  card.querySelector = () => ({ paused: false, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) });
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("healthy media must not reconnect");
+  await card.startStream({});
+  card._connected = true;
+  for (let i = 0; i < 120; i++) {
+    clock.now += 5000;
+    frames++;
+    timers.get(card._mediaTimer)();
+  }
+});
+
+test("background tabs and paused video do not consume the media retry budget", async () => {
+  const { card, timers, clock, document } = loadCard();
+  const video = { currentTime: 1, paused: false };
+  card.querySelector = () => video;
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("suspended rendering is not transport failure");
+  await card.startStream({});
+  card._connected = true;
+  document.hidden = true;
+  clock.now += 100000;
+  timers.get(card._mediaTimer)();
+  document.hidden = false;
+  clock.now += 100000;
+  timers.get(card._mediaTimer)();
+  video.paused = true;
+  clock.now += 100000;
+  timers.get(card._mediaTimer)();
+});
+
+test("teardown cancels media monitoring and old callbacks cannot retry a replacement", async () => {
+  const { card, timers, clock } = loadCard();
+  card.querySelector = () => ({ currentTime: 1, paused: false });
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("retired stream must stay retired");
+  await card.startStream({});
+  const id = card._mediaTimer;
+  const stale = timers.get(id);
+  card._teardownStream();
+  assert.equal(timers.has(id), false);
+  clock.now += 100000;
+  stale();
+});
+
+
+test("frozen media closes old transports and requests new credentials through bounded retry", async () => {
+  const { card, timers, clock } = loadCard();
+  card.config = { entity: "camera.synthetic" };
+  card._secureConfig = { private: "old-secret" };
+  card.querySelector = () => ({ currentTime: 1, paused: false });
+  card.renderPlaceholder = () => {};
+  card._startLegacy = async () => {};
+  let closed = 0;
+  let requested = 0;
+  card._hass = { connection: { sendMessagePromise: () => { requested++; return new Promise(() => {}); } } };
+  await card.startStream({});
+  card.pc = { close: () => { closed++; } };
+  card.ws = { close: () => { closed++; } };
+  card._connected = true;
+  clock.now += 35000;
+  timers.get(card._mediaTimer)();
+  assert.equal(closed, 2);
+  assert.equal(card._secureConfig, null);
+  assert.equal(card._retryCount, 1);
+  assert.equal(card._mediaTimer, null);
+  timers.get(card._retryTimer)();
+  assert.equal(requested, 1);
+});
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} SDP rejection is consumed privately and retires the session`, async () => {
+    const { card, context } = loadCard();
+    let ws;
+    context.WebSocket = class {
+      static OPEN = 1;
+      constructor() { ws = this; this.readyState = 1; }
+      close() {}
+      send() {}
+    };
+    context.RTCPeerConnection = class {
+      async setRemoteDescription(description) { this.remoteDescription = description; }
+      async createAnswer() { throw new Error("synthetic-secret-sdp"); }
+      close() {}
+    };
+    card.querySelector = () => ({});
+    card._isAppleClient = () => false;
+    const messages = [];
+    context.console = { debug: (...args) => messages.push(args.join(" ")) };
+    card.config = { debug: true };
+    card.renderPlaceholder = () => {};
+    if (transport === "janus") {
+      card._openJanusWebSocket = async () => new context.WebSocket();
+      await card._startJanus({});
+    } else {
+      await card._startLegacy({});
+    }
+    const description = { type: "offer", sdp: "synthetic-secret-sdp" };
+    await ws.onmessage({ data: JSON.stringify(transport === "janus" ? { jsep: description } : { sdp: description }) });
+    assert.equal(card.pc, null);
+    assert.equal(card.ws, null);
+    assert.equal(card._retryCount, 1);
+    assert(!messages.join(" ").includes("synthetic-secret-sdp"));
+  });
+}
+
+
+test("teardown releases displayed remote tracks and the video attachment", () => {
+  const { card } = loadCard();
+  let stopped = 0;
+  let paused = 0;
+  const video = { srcObject: { getTracks: () => [{ stop: () => { stopped++; } }] }, pause: () => { paused++; } };
+  card.querySelector = () => video;
+  card._teardownStream();
+  assert.equal(stopped, 1);
+  assert.equal(paused, 1);
+  assert.equal(video.srcObject, null);
+});
+
+test("teardown cancels a Janus socket before it opens and clears its timeout", async () => {
+  const { card, context, timers } = loadCard();
+  let socket;
+  let closed = 0;
+  context.WebSocket = class { constructor() { socket = this; } close() { closed++; } };
+  const opening = card._connectJanusWebSocket("wss://synthetic.test");
+  const rejected = assert.rejects(opening);
+  card._teardownStream();
+  await rejected;
+  assert.equal(closed, 1);
+  assert.equal(timers.size, 0);
+  assert.equal(socket.onopen, null);
+});
+
+test("successful Janus opening clears its establishment timeout", async () => {
+  const { card, context, timers } = loadCard();
+  let socket;
+  context.WebSocket = class { constructor() { socket = this; } close() {} };
+  const opening = card._connectJanusWebSocket("wss://synthetic.test");
+  socket.onopen();
+  await opening;
+  assert.equal(timers.size, 0);
+});
+
+test("a hidden tab that resumes between timer samples gets a fresh observation window", async () => {
+  const { card, timers, clock, document, listeners } = loadCard();
+  card.querySelector = () => ({ currentTime: 1, paused: false });
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("tab resume must not immediately retry");
+  await card.startStream({});
+  card._connected = true;
+  document.hidden = true;
+  listeners.get("visibilitychange")();
+  clock.now += 100000;
+  document.hidden = false;
+  listeners.get("visibilitychange")();
+  timers.get(card._mediaTimer)();
+  card._teardownStream();
+  assert.equal(listeners.size, 0);
+});
+
+test("a peer without media progress cannot reset its retry budget", () => {
+  const { card, timers } = loadCard();
+  card.pc = { iceConnectionState: "connected", close() {} };
+  card._retryCount = 3;
+  card._markConnected();
+  timers.get(card._stableTimer)();
+  assert.equal(card._retryCount, 3);
+});
+
+
+for (const outcome of ["teardown", "timeout", "complete"]) {
+  test(`legacy ICE gathering ${outcome} releases its listener and timer`, async () => {
+    const { card, context, timers } = loadCard();
+    const listeners = new Map();
+    let peer;
+    let socket;
+    const sent = [];
+    context.RTCPeerConnection = class {
+      constructor() { peer = this; this.iceGatheringState = "gathering"; }
+      async setRemoteDescription(description) { this.remoteDescription = description; }
+      async createAnswer() { return { type: "answer", sdp: "synthetic" }; }
+      async setLocalDescription(answer) { this.localDescription = answer; }
+      addEventListener(name, fn) { listeners.set(name, fn); }
+      removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); }
+      close() {}
+    };
+    context.WebSocket = class { constructor() { socket = this; } send(value) { sent.push(value); } close() {} };
+    card.querySelector = () => ({});
+    card._isAppleClient = () => false;
+    await card._startLegacy({});
+    const handling = socket.onmessage({ data: JSON.stringify({ sdp: { type: "offer", sdp: "synthetic" } }) });
+    for (let i = 0; i < 20 && !listeners.size; i++) await Promise.resolve();
+    assert.equal(listeners.size, 1);
+    if (outcome === "teardown") card._teardownStream();
+    else if (outcome === "timeout") [...timers.values()][0]();
+    else { peer.iceGatheringState = "complete"; listeners.get("icegatheringstatechange")(); }
+    await handling;
+    assert.equal(listeners.size, 0);
+    assert.equal(timers.size, 0);
+    assert.equal(card._cancelIceGather, null);
+    assert.equal(sent.length, outcome === "teardown" ? 0 : 1);
+  });
+}
+
+
+function diagnosticFixture() {
+  const result = loadCard();
+  const records = [];
+  result.context.console = { debug: (...args) => records.push(args) };
+  result.card.config = { debug: true };
+  result.card._entityId = "camera.synthetic-private-value";
+  return { ...result, records };
+}
+
+function syntheticStats(bytes, decoded) {
+  return new Map([
+    ["private-video-transport", { id: "private-video-transport", type: "transport", selectedCandidatePairId: "private-video-pair" }],
+    ["private-audio-transport", { id: "private-audio-transport", type: "transport", selectedCandidatePairId: "private-audio-pair" }],
+    ["private-video-pair", { type: "candidate-pair", localCandidateId: "private-local", remoteCandidateId: "private-remote" }],
+    ["private-audio-pair", { type: "candidate-pair", localCandidateId: "private-audio-local" }],
+    ["private-local", { candidateType: "relay", relayProtocol: "tls", address: "synthetic-private-value", url: "turn:synthetic-private-value", username: "synthetic-private-value", credential: "synthetic-private-value" }],
+    ["private-remote", { candidateType: "srflx", ip: "synthetic-private-value" }],
+    ["private-audio-local", { candidateType: "host" }],
+    ["private-video", { id: "private-video", type: "inbound-rtp", kind: "video", transportId: "private-video-transport", bytesReceived: bytes, framesReceived: 20, framesDecoded: decoded, packetsLost: 0, ssrc: "synthetic-private-value", codecId: "synthetic-private-value" }],
+    ["private-audio", { type: "inbound-rtp", kind: "audio", bytesReceived: 99999999, framesDecoded: 99999999 }],
+  ]);
+}
+
+test("diagnostics identify the selected video TURN relay and receive/decode deltas without private stats", async () => {
+  const { card, records, clock } = diagnosticFixture();
+  let bytes = 100, decoded = 10;
+  const peer = { iceConnectionState: "connected", connectionState: "connected", getStats: async () => syntheticStats(bytes, decoded) };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, { media_progress: "advancing", stalled_ms: 0 });
+  let sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "baseline");
+  assert.equal(sample.local_candidate, "relay");
+  assert.equal(sample.remote_candidate, "srflx");
+  assert.equal(sample.relay_protocol, "tls");
+  bytes = 200;
+  clock.now += 5000;
+  await card._sampleDiagnostics(peer, card._streamGeneration, { media_progress: "stalled", stalled_ms: 5000 });
+  sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.bytes_received_delta, 100);
+  assert.equal(sample.sample_interval_ms, 5000);
+  assert.equal(sample.frames_decoded_delta, 0);
+  assert.equal(sample.frames_received_delta, 0);
+  assert.equal(sample.media_progress, "stalled");
+  assert.equal(sample.ice_state, "connected");
+  bytes = 1; decoded = 1;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "counter_reset");
+  assert.equal(sample.bytes_received_delta, undefined);
+  assert(!JSON.stringify(records).includes("synthetic-private-value"));
+  assert(!JSON.stringify(records).includes("private-video"));
+});
+
+test("diagnostic output is strictly allowlisted including malformed state and numeric fields", () => {
+  const { card, records } = diagnosticFixture();
+  const secret = "synthetic-private-value";
+  card._diagnostic("ice_state", { ice_state: secret, connection_state: { private: secret }, error_code: secret, frames_decoded_delta: NaN, url: secret, token: secret, headers: secret });
+  const sample = JSON.parse(records[0][1]);
+  assert.deepEqual(sample, { event: "ice_state", card: 1, stream: 0, ice_state: "unknown", connection_state: "unknown" });
+  card._diagnostic(secret, { token: secret });
+  card._log("Safe event", { token: secret });
+  assert.equal(records.length, 2);
+  assert(!JSON.stringify(records).includes(secret));
+});
+
+test("debug disabled performs no stats collection or diagnostic logging", async () => {
+  const { card, records } = diagnosticFixture();
+  card.config.debug = false;
+  const peer = { getStats: () => assert.fail("opt-in only") };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  card._diagnostic("media_stall", { stalled_ms: 30000 });
+  assert.equal(records.length, 0);
+});
+
+test("late stats are discarded and a pending request cannot accumulate more requests", async () => {
+  const { card, records } = diagnosticFixture();
+  let resolve;
+  let calls = 0;
+  const peer = { getStats: () => { calls++; return new Promise((done) => { resolve = done; }); } };
+  card.pc = peer;
+  const sampling = card._sampleDiagnostics(peer, card._streamGeneration, {});
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  assert.equal(calls, 1);
+  card._streamGeneration++;
+  card.pc = {};
+  resolve(syntheticStats(100, 10));
+  await sampling;
+  assert.equal(records.length, 0);
+  assert.equal(card._diagnosticPending.has(peer), false);
+});
+
+test("unsupported stats and private stats errors do not interrupt playback", async () => {
+  const { card, records } = diagnosticFixture();
+  const peer = { getStats: async () => { throw new Error("synthetic-private-value"); } };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  assert.equal(JSON.parse(records[0][1]).event, "stats_unavailable");
+  assert(!JSON.stringify(records).includes("synthetic-private-value"));
+});
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} ICE events log only safe states/codes and handlers are released`, async () => {
+    const { card, records, context } = diagnosticFixture();
+    context.RTCPeerConnection = class { close() {} };
+    context.WebSocket = class { static OPEN = 1; constructor() { this.readyState = 1; } send() {} close() {} };
+    card.querySelector = () => ({});
+    card._openJanusWebSocket = async () => new context.WebSocket();
+    if (transport === "legacy") await card._startLegacy({}); else await card._startJanus({});
+    const peer = card.pc;
+    peer.iceConnectionState = "connected";
+    peer.connectionState = "connected";
+    peer.oniceconnectionstatechange();
+    peer.onicecandidateerror({ errorCode: 701, url: "turn:synthetic-private-value", address: "synthetic-private-value", errorText: "synthetic-private-value" });
+    const stale = peer.onicecandidateerror;
+    assert(records.some((args) => args[0] === "[AlarmWebRTC diagnostics]" && JSON.parse(args[1]).error_code === 701));
+    assert(!JSON.stringify(records).includes("synthetic-private-value"));
+    card._teardownStream();
+    assert.equal(peer.onicecandidateerror, null);
+    assert.equal(peer.onconnectionstatechange, null);
+    const count = records.length;
+    stale({ errorCode: 701 });
+    assert.equal(records.length, count);
+  });
+}
+
+test("media stall diagnostic survives teardown and contains no media or credentials", async () => {
+  const { card, records, timers, clock } = diagnosticFixture();
+  const video = { currentTime: 0, paused: false };
+  card.querySelector = () => video;
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => card._teardownStream();
+  await card.startStream({});
+  card._connected = true;
+  clock.now += 35000;
+  timers.get(card._mediaTimer)();
+  const sample = records.filter((args) => args[0] === "[AlarmWebRTC diagnostics]").map((args) => JSON.parse(args[1])).find((entry) => entry.event === "media_stall");
+  assert.equal(sample.stalled_ms, 35000);
+  assert.equal(sample.media_progress, "stalled");
+  assert.equal(card._mediaTimer, null);
+});
+
+
+test("ambiguous selected transports and missing counters are reported as unknown rather than guessed", async () => {
+  const { card, records } = diagnosticFixture();
+  const stats = syntheticStats(100, 10);
+  stats.delete("private-video");
+  stats.delete("private-audio");
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  const sample = JSON.parse(records[0][1]);
+  assert.equal(sample.local_candidate, "unknown");
+  assert.equal(sample.stats_sample, "unavailable");
+  assert.equal(sample.bytes_received_delta, undefined);
+});
+
+
+test("anonymous card and stream counters distinguish simultaneous sessions without entity IDs", () => {
+  const { card, context, records } = diagnosticFixture();
+  const other = new card.constructor();
+  other.config = { debug: true };
+  other._entityId = "camera.synthetic-private-value";
+  card._diagnostic("ice_state", { ice_state: "connected" });
+  other._diagnostic("ice_state", { ice_state: "connected" });
+  card._streamGeneration++;
+  card._diagnostic("ice_state", { ice_state: "checking" });
+  const samples = records.map((args) => JSON.parse(args[1]));
+  assert.notEqual(samples[0].card, samples[1].card);
+  assert.equal(samples[0].card, samples[2].card);
+  assert.notEqual(samples[0].stream, samples[2].stream);
+  assert(!JSON.stringify(records).includes("synthetic-private-value"));
+});
+
+test("a replaced inbound RTP stream starts a new counter baseline even if its totals increased", async () => {
+  const { card, records } = diagnosticFixture();
+  let stats = syntheticStats(100, 10);
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  stats = syntheticStats(1000, 100);
+  stats.get("private-video").id = "synthetic-private-replacement";
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  let sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "stream_changed");
+  assert.equal(sample.bytes_received_delta, undefined);
+  stats.get("private-video").bytesReceived = 1100;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.bytes_received_delta, 100);
+  assert(!JSON.stringify(records).includes("synthetic-private-replacement"));
+});
+
+test("unidentified inbound RTP streams cannot produce misleading cumulative deltas", async () => {
+  const { card, records } = diagnosticFixture();
+  const stats = syntheticStats(100, 10);
+  delete stats.get("private-video").id;
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  stats.get("private-video").bytesReceived = 900;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  const sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "stream_changed");
+  assert.equal(sample.bytes_received_delta, undefined);
+});
+
+
+test("changing counter availability establishes a baseline instead of pretending video advanced", async () => {
+  const { card, records } = diagnosticFixture();
+  const stats = syntheticStats(100, 10);
+  stats.set("private-second", { id: "private-second", type: "inbound-rtp", kind: "video", transportId: "private-video-transport", bytesReceived: 100 });
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  stats.get("private-second").framesDecoded = 100;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  const sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "baseline");
+  assert.equal(sample.frames_decoded_delta, undefined);
+});
+
+test("changing camera entities retires the old media and fetches the new entity's credentials", () => {
+  const { card, timers } = loadCard();
+  card.config = { entity: "camera.old" };
+  card._secureConfig = { signallingServerUrl: "wss://same.example.test", cameraAuthToken: "old" };
+  card._connected = true;
+  card._requesting = true;
+  card._retryCount = 5;
+  let closed = 0, stopped = 0;
+  card.pc = { close: () => { closed++; } };
+  card.ws = { close: () => { closed++; } };
+  const video = { srcObject: { getTracks: () => [{ stop: () => { stopped++; } }] } };
+  card.querySelector = () => video;
+  card.renderPlaceholder = () => {};
+  card.setConfig({ entity: "camera.new" });
+  assert.equal(closed, 2);
+  assert.equal(stopped, 1);
+  assert.equal(card._secureConfig, null);
+  assert.equal(card._retryCount, 0);
+  assert.equal(card._requesting, false);
+  let requested;
+  card.hass = { states: { "camera.new": {} }, connection: { sendMessagePromise: (request) => { requested = request; return new Promise(() => {}); } } };
+  assert.equal(requested.entity_id, "camera.new");
+});
+
+test("same-camera configuration updates preserve the current media", () => {
+  const { card } = loadCard();
+  card.config = { entity: "camera.same" };
+  card._connected = true;
+  card.pc = { close: () => assert.fail("same camera must keep streaming") };
+  card.setConfig({ entity: "camera.same", debug: true });
+  assert.equal(card._connected, true);
+});
+
+
+test("malformed diagnostic numbers are rejected without coercion or private exceptions", () => {
+  const { card, records } = diagnosticFixture();
+  card._diagnostic("ice_candidate_error", { error_code: { valueOf: () => { throw new Error("synthetic-private-value"); } } });
+  const sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.error_code, undefined);
+  assert(!JSON.stringify(records).includes("synthetic-private-value"));
 });

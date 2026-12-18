@@ -32,6 +32,8 @@
 // Alarm.com WebRTC card: tokens are retrieved over authenticated HA websocket.
 
 class AlarmWebRTCCard extends HTMLElement {
+  static _diagnosticSerial = 0;
+
   constructor() {
     super();
     this._connected = false;
@@ -56,11 +58,107 @@ class AlarmWebRTCCard extends HTMLElement {
     this._entityId = null;
     this._disconnectGrace = null;
     this._streamGeneration = 0;
+    this._mediaTimer = null;
+    this._removeMediaMonitor = null;
+    this._lastMediaProgress = null;
+    this._cancelSocketOpen = null;
+    this._cancelIceGather = null;
+    this._diagnosticCard = ++AlarmWebRTCCard._diagnosticSerial;
+    this._diagnosticStats = new WeakMap();
+    this._diagnosticPending = new WeakSet();
   }
 
   _log(...args) {
     // Never print stream configuration, tokens, or signaling payloads.
-    if (this.config?.debug) console.debug(`[AlarmWebRTC ${this._entityId || "unknown"}]`, args.length ? String(args[0]) : "event");
+    if (this.config?.debug) console.debug("[AlarmWebRTC]", args.length ? String(args[0]) : "event");
+  }
+
+  _diagnostic(event, fields = {}) {
+    if (!this.config?.debug || !["media_sample", "media_stall", "ice_state", "ice_candidate_error", "stats_unavailable"].includes(event)) return;
+    // Explicit schema: never pass stats records, candidates, errors or arbitrary
+    // strings to the console. Candidate IDs/addresses and credentials stay local.
+    const safe = { event };
+    if (Number.isSafeInteger(this._diagnosticCard) && this._diagnosticCard > 0) safe.card = this._diagnosticCard;
+    if (Number.isSafeInteger(this._streamGeneration) && this._streamGeneration >= 0) safe.stream = this._streamGeneration;
+    const enums = {
+      ice_state: ["new", "checking", "connected", "completed", "disconnected", "failed", "closed"],
+      connection_state: ["new", "connecting", "connected", "disconnected", "failed", "closed"],
+      local_candidate: ["host", "srflx", "prflx", "relay"],
+      remote_candidate: ["host", "srflx", "prflx", "relay"],
+      relay_protocol: ["udp", "tcp", "tls"],
+      media_progress: ["advancing", "stalled", "suspended", "unavailable"],
+      stats_sample: ["baseline", "delta", "counter_reset", "stream_changed", "unavailable"],
+    };
+    for (const [key, values] of Object.entries(enums)) {
+      if (key in fields) safe[key] = values.includes(fields[key]) ? fields[key] : "unknown";
+    }
+    for (const key of ["bytes_received_delta", "frames_received_delta", "frames_decoded_delta", "packets_lost_delta", "stalled_ms", "sample_interval_ms", "error_code"]) {
+      const value = fields[key];
+      if (!Number.isSafeInteger(value) || value < 0) continue;
+      if (key === "error_code" && (value < 300 || value > 799)) continue;
+      safe[key] = value;
+    }
+    console.debug("[AlarmWebRTC diagnostics]", JSON.stringify(safe));
+  }
+
+  async _sampleDiagnostics(pc, generation, media) {
+    if (!this.config?.debug || !pc || typeof pc.getStats !== "function" || this._diagnosticPending.has(pc)) return;
+    this._diagnosticPending.add(pc);
+    try {
+      const stats = await pc.getStats();
+      if (generation !== this._streamGeneration || pc !== this.pc || !this.config?.debug) return;
+      let pair;
+      const transports = [];
+      const videoTransports = new Set();
+      const videoStreams = new Set();
+      let streamIdentityKnown = true;
+      const totals = {};
+      const contributors = {};
+      stats.forEach((record) => {
+        if (record.type === "transport" && record.selectedCandidatePairId) transports.push(record);
+        if (record.type !== "inbound-rtp" || record.isRemote || (record.kind !== "video" && record.mediaType !== "video")) return;
+        if (typeof record.id === "string" && record.id) videoStreams.add(record.id);
+        else streamIdentityKnown = false;
+        if (record.transportId) videoTransports.add(record.transportId);
+        for (const key of ["bytesReceived", "framesReceived", "framesDecoded", "packetsLost"]) {
+          if (Number.isSafeInteger(record[key]) && record[key] >= 0) {
+            totals[key] = (totals[key] || 0) + record[key];
+            (contributors[key] ||= new Set()).add(record.id);
+          }
+        }
+      });
+      const pairIds = new Set(transports.filter((record) => !videoTransports.size || videoTransports.has(record.id)).map((record) => record.selectedCandidatePairId));
+      if (pairIds.size === 1) pair = stats.get([...pairIds][0]);
+      if (!videoTransports.size && !pairIds.size) {
+        const selected = [];
+        stats.forEach((record) => { if (record.type === "candidate-pair" && record.selected === true) selected.push(record); });
+        if (selected.length === 1) pair = selected[0];
+      }
+      const local = pair ? stats.get(pair.localCandidateId) : null;
+      const remote = pair ? stats.get(pair.remoteCandidateId) : null;
+      const fields = { ...media, ice_state: pc.iceConnectionState, connection_state: pc.connectionState,
+        local_candidate: local?.candidateType, remote_candidate: remote?.candidateType, relay_protocol: local?.relayProtocol };
+      const sampledAt = performance.now();
+      const previousSample = this._diagnosticStats.get(pc);
+      const previous = previousSample?.totals;
+      const streamsChanged = previousSample && (!streamIdentityKnown || !previousSample.streamIdentityKnown ||
+        videoStreams.size !== previousSample.videoStreams.size || [...videoStreams].some((id) => !previousSample.videoStreams.has(id)));
+      const countersChanged = previous && Object.keys({ ...previous, ...totals }).some((key) =>
+        !contributors[key] || !previousSample.contributors[key] || contributors[key].size !== previousSample.contributors[key].size ||
+        [...contributors[key]].some((id) => !previousSample.contributors[key].has(id)));
+      if (previousSample) fields.sample_interval_ms = Math.max(0, Math.floor(sampledAt - previousSample.at));
+      fields.stats_sample = !Object.keys(totals).length ? "unavailable" : !previous || !Object.keys(previous).length ? "baseline" : streamsChanged ? "stream_changed" : countersChanged ? "baseline" :
+        Object.keys(totals).some((key) => Number.isSafeInteger(previous[key]) && totals[key] < previous[key]) ? "counter_reset" : "delta";
+      for (const [key, name] of Object.entries({ bytesReceived: "bytes_received_delta", framesReceived: "frames_received_delta", framesDecoded: "frames_decoded_delta", packetsLost: "packets_lost_delta" })) {
+        if (fields.stats_sample === "delta" && Number.isSafeInteger(totals[key]) && Number.isSafeInteger(previous[key]) && totals[key] >= previous[key]) fields[name] = totals[key] - previous[key];
+      }
+      this._diagnosticStats.set(pc, { totals, at: sampledAt, videoStreams, streamIdentityKnown, contributors });
+      this._diagnostic("media_sample", fields);
+    } catch {
+      if (generation === this._streamGeneration && pc === this.pc) this._diagnostic("stats_unavailable");
+    } finally {
+      this._diagnosticPending.delete(pc);
+    }
   }
 
   // Several Alarm.com camera models offer H.264 at a profile-level-id (e.g. 4d4028,
@@ -110,6 +208,17 @@ class AlarmWebRTCCard extends HTMLElement {
 
   setConfig(config) {
     if (!config.entity) throw new Error("Entity required");
+    if (this.config && this.config.entity !== config.entity) {
+      // Tokens can change while the signaling host stays identical. Retire
+      // the old camera before requesting another entity's credentials.
+      clearTimeout(this._requestTimeout);
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+      this._requesting = false;
+      this._retryCount = 0;
+      this._retryWindow = [];
+      this._teardownStream();
+    }
     this.config = config;
     this._entityId = config.entity;
     this._requestSerial += 1;
@@ -346,6 +455,15 @@ class AlarmWebRTCCard extends HTMLElement {
   _teardownStream(resetConfig = true) {
     // Invalidate old callbacks before closing: a late close must not kill a replacement stream.
     this._streamGeneration += 1;
+    this._removeMediaMonitor?.();
+    this._removeMediaMonitor = null;
+    clearTimeout(this._mediaTimer);
+    this._mediaTimer = null;
+    this._lastMediaProgress = null;
+    this._cancelSocketOpen?.();
+    this._cancelSocketOpen = null;
+    this._cancelIceGather?.();
+    this._cancelIceGather = null;
     clearTimeout(this._stableTimer);
     this._stableTimer = null;
     if (this._janusKeepalive) {
@@ -358,6 +476,8 @@ class AlarmWebRTCCard extends HTMLElement {
         this.pc.ontrack = null;
         this.pc.onicecandidate = null;
         this.pc.oniceconnectionstatechange = null;
+        this.pc.onicecandidateerror = null;
+        this.pc.onconnectionstatechange = null;
         this.pc.close();
       } catch (e) {}
       this.pc = null;
@@ -373,6 +493,14 @@ class AlarmWebRTCCard extends HTMLElement {
       this.ws = null;
     }
 
+    const video = this.querySelector?.("video");
+    try { video?.pause?.(); } catch { /* Detached media may already be unavailable. */ }
+    try {
+      for (const track of video?.srcObject?.getTracks?.() || []) {
+        try { track.stop(); } catch { /* Continue releasing the other tracks. */ }
+      }
+    } catch { /* Some media shims do not expose tracks. */ }
+    if (video) video.srcObject = null;
     this._connected = false;
     this._connecting = false;
     this.remoteId = null;
@@ -394,6 +522,7 @@ class AlarmWebRTCCard extends HTMLElement {
         if (generation !== this._streamGeneration) return;
         this._stableTimer = null;
         if (generation === this._streamGeneration && this._connected && this.isConnected &&
+            this._lastMediaProgress !== null && performance.now() - this._lastMediaProgress < 10000 &&
             (this.pc?.connectionState === "connected" ||
              ["connected", "completed"].includes(this.pc?.iceConnectionState))) {
           this._retryCount = 0;
@@ -409,12 +538,81 @@ class AlarmWebRTCCard extends HTMLElement {
     }
   }
 
+  _startMediaMonitor(generation) {
+    // ICE/signaling can remain connected after video freezes. Check decoded
+    // frame progress, falling back to the media clock on older browsers.
+    // These browser recovery budgets are not vendor credential lifetimes.
+    this._removeMediaMonitor?.();
+    clearTimeout(this._mediaTimer);
+    this._lastMediaProgress = null;
+    const video = this.querySelector("video");
+    const progress = () => {
+      try {
+        const frames = video?.getVideoPlaybackQuality?.().totalVideoFrames;
+        if (Number.isFinite(frames)) return frames;
+      } catch { /* Older media implementations may not expose frame counts. */ }
+      if (Number.isFinite(video?.webkitDecodedFrameCount)) return video.webkitDecodedFrameCount;
+      return Number.isFinite(video?.currentTime) ? video.currentTime : null;
+    };
+    let previous = progress();
+    let lastProgress = performance.now();
+    let suspended = false;
+    const visibilityChanged = () => {
+      if (generation !== this._streamGeneration) return;
+      lastProgress = performance.now();
+      previous = progress();
+      suspended = true;
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
+    this._removeMediaMonitor = () => {
+      clearTimeout(this._mediaTimer);
+      this._mediaTimer = null;
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+    const check = () => {
+      if (generation !== this._streamGeneration) return;
+      this._mediaTimer = null;
+      const now = performance.now();
+      const current = progress();
+      const advancing = current !== null && current !== previous;
+      const suspend = !this.isConnected || document.hidden || (this._connected && video?.paused && !video.ended);
+      if (!suspend && !suspended && current !== null && current !== previous) this._lastMediaProgress = now;
+      if (suspend || suspended || (current !== null && current !== previous)) lastProgress = now;
+      suspended = suspend;
+      previous = current;
+      const media = { media_progress: suspend ? "suspended" : current === null ? "unavailable" : advancing ? "advancing" : "stalled",
+        stalled_ms: Math.max(0, Math.floor(now - lastProgress)) };
+      void this._sampleDiagnostics(this.pc, generation, media);
+      if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null)) {
+        this._diagnostic("media_stall", { ...media, ice_state: this.pc?.iceConnectionState, connection_state: this.pc?.connectionState });
+        this._scheduleRetry(this._connected ? "Video stalled" : "Stream startup timeout");
+        return;
+      }
+      this._mediaTimer = setTimeout(check, 5000);
+    };
+    this._mediaTimer = setTimeout(check, 5000);
+  }
+
+  _signalingHandler(generation, handler) {
+    // Event dispatch does not await promises. Consume negotiation failures so
+    // rejected SDP cannot leave a stuck peer or leak payloads via the console.
+    return async (event) => {
+      if (generation !== this._streamGeneration) return;
+      try {
+        await handler(event);
+      } catch {
+        if (generation === this._streamGeneration) this._scheduleRetry("Signaling negotiation failed");
+      }
+    };
+  }
+
   async startStream(config) {
     if (this._connecting) return;
 
     this._connecting = true;
     const generation = this._streamGeneration;
     this._currentConfig = config;
+    this._startMediaMonitor(generation);
 
     this._log("Starting stream");
 
@@ -471,6 +669,12 @@ class AlarmWebRTCCard extends HTMLElement {
       iceServers: config.iceServers || [],
     });
     this.pc = pc;
+    pc.onicecandidateerror = (event) => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
+    };
+    pc.onconnectionstatechange = () => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+    };
 
     const video = this.querySelector("video");
 
@@ -499,6 +703,7 @@ class AlarmWebRTCCard extends HTMLElement {
     pc.oniceconnectionstatechange = () => {
       if (generation !== this._streamGeneration) return;
       const s = pc.iceConnectionState;
+      this._diagnostic("ice_state", { ice_state: s, connection_state: pc.connectionState });
       this._log("Legacy ICE state", s);
       if (s === "disconnected" || s === "failed" || s === "closed") {
         this._teardownStream(false);
@@ -521,7 +726,7 @@ class AlarmWebRTCCard extends HTMLElement {
       this._log("Legacy WS error", err);
     };
 
-    ws.onmessage = async (msg) => {
+    ws.onmessage = this._signalingHandler(generation, async (msg) => {
       if (generation !== this._streamGeneration) return;
       if (msg.data.startsWith("HELLO")) {
         ws.send(`START_SESSION ${config.cameraAuthToken}`);
@@ -568,19 +773,25 @@ class AlarmWebRTCCard extends HTMLElement {
         await new Promise((resolve) => {
           if (pc.iceGatheringState === "complete") {
             resolve();
-          } else {
-            const onStateChange = () => {
-              if (pc.iceGatheringState === "complete") {
-                pc.removeEventListener("icegatheringstatechange", onStateChange);
-                resolve();
-              }
-            };
-            pc.addEventListener("icegatheringstatechange", onStateChange);
-            // Safety timeout: don't wait more than 5s
-            setTimeout(resolve, 5000);
+            return;
           }
+          let timer;
+          const finish = () => {
+            clearTimeout(timer);
+            pc.removeEventListener("icegatheringstatechange", onStateChange);
+            if (this._cancelIceGather === finish) this._cancelIceGather = null;
+            resolve();
+          };
+          const onStateChange = () => {
+            if (pc.iceGatheringState === "complete") finish();
+          };
+          this._cancelIceGather?.();
+          this._cancelIceGather = finish;
+          pc.addEventListener("icegatheringstatechange", onStateChange);
+          timer = setTimeout(finish, 5000);
         });
 
+        if (generation !== this._streamGeneration || pc !== this.pc) return;
         ws.send(
           JSON.stringify({
             to: data.from,
@@ -597,7 +808,7 @@ class AlarmWebRTCCard extends HTMLElement {
           this._log("Failed to add ICE candidate", e);
         }
       }
-    };
+    });
 
     ws.onclose = () => {
       if (generation !== this._streamGeneration) return;
@@ -634,6 +845,7 @@ class AlarmWebRTCCard extends HTMLElement {
     return new Promise((resolve, reject) => {
       let settled = false;
       let ws;
+      let timer;
 
       try {
         ws = new WebSocket(url, ["janus-protocol"]);
@@ -643,6 +855,8 @@ class AlarmWebRTCCard extends HTMLElement {
       }
 
       const cleanup = () => {
+        clearTimeout(timer);
+        if (this._cancelSocketOpen === cancel) this._cancelSocketOpen = null;
         ws.onopen = null;
         ws.onerror = null;
         ws.onclose = null;
@@ -658,6 +872,9 @@ class AlarmWebRTCCard extends HTMLElement {
         reject(err);
       };
 
+      const cancel = () => fail(new Error("WebSocket opening cancelled"));
+      this._cancelSocketOpen?.();
+      this._cancelSocketOpen = cancel;
       ws.onopen = () => {
         if (settled) return;
         settled = true;
@@ -670,11 +887,11 @@ class AlarmWebRTCCard extends HTMLElement {
       };
 
       ws.onclose = () => {
-        fail(new Error(`WebSocket closed before open for ${url}`));
+        fail(new Error("WebSocket closed before open"));
       };
 
-      setTimeout(() => {
-        fail(new Error(`WebSocket open timeout for ${url}`));
+      timer = setTimeout(() => {
+        fail(new Error("WebSocket open timeout"));
       }, 5000);
     });
   }
@@ -704,6 +921,12 @@ class AlarmWebRTCCard extends HTMLElement {
       iceServers: config.iceServers || [],
     });
     this.pc = pc;
+    pc.onicecandidateerror = (event) => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
+    };
+    pc.onconnectionstatechange = () => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+    };
 
     const video = this.querySelector("video");
 
@@ -732,6 +955,7 @@ class AlarmWebRTCCard extends HTMLElement {
     pc.oniceconnectionstatechange = () => {
       if (generation !== this._streamGeneration) return;
       const s = pc.iceConnectionState;
+      this._diagnostic("ice_state", { ice_state: s, connection_state: pc.connectionState });
       this._log("Janus ICE state", s);
       if (s === "disconnected" || s === "failed" || s === "closed") {
         this._teardownStream(false);
@@ -774,7 +998,7 @@ class AlarmWebRTCCard extends HTMLElement {
       this._log("Janus WS error", err);
     };
 
-    ws.onmessage = async (event) => {
+    ws.onmessage = this._signalingHandler(generation, async (event) => {
       if (generation !== this._streamGeneration) return;
       let msg;
       try {
@@ -876,7 +1100,7 @@ class AlarmWebRTCCard extends HTMLElement {
         if (pluginData?.error) {
           this._log("Janus plugin error", pluginData.error_code, pluginData.error);
           this._teardownStream(false);
-          this._scheduleRetry(`Plugin error ${pluginData.error_code}`);
+          this._scheduleRetry("Janus plugin error");
           return;
         }
         // Non-error events (e.g. status updates) — fall through to JSEP check below
@@ -949,7 +1173,7 @@ class AlarmWebRTCCard extends HTMLElement {
         this._scheduleRetry("Janus error");
         return;
       }
-    };
+    });
 
     pc.onicecandidate = (e) => {
       if (generation !== this._streamGeneration) return;

@@ -226,3 +226,17 @@ async def test_stalled_or_cancelled_fetch_never_starts_handshake(cancel, monkeyp
     client._bridge.ws_connect.assert_not_called()
     assert client._token is None
     assert client._ws_endpoint is None
+
+
+async def test_repeated_failure_warning_reports_stage_without_payload(monkeypatch, caplog):
+    """A warning should identify the failing phase without exposing response text."""
+    client = make_client()
+    client._bridge.get = AsyncMock(
+        side_effect=[TimeoutError(TOKEN) for _ in range(10)] + [asyncio.CancelledError()]
+    )
+    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    with pytest.raises(asyncio.CancelledError):
+        await client._event_reader()
+    assert "Last failure during token fetch (TimeoutError)" in caplog.text
+    assert TOKEN not in caplog.text
+    client._bridge.ws_connect.assert_not_called()

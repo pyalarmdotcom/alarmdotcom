@@ -261,6 +261,7 @@ class WebSocketClient:
             connect_attempts += 1
             self._set_state(WebSocketState.CONNECTING)
 
+            failure_type = "stream closed"
             stage = "token fetch"
             stage_started = time.monotonic()
             token_requested_at = stage_started
@@ -332,12 +333,14 @@ class WebSocketClient:
                     "[EVENT READER] Server requested OTP when attempting to keep session alive. This was most likely caused by an issue extracting the MFA token during sign-in."
                 )
                 raise
-            except (AuthenticationFailed, SessionExpired):
+            except (AuthenticationFailed, SessionExpired) as err:
+                failure_type = type(err).__name__
                 # Token request failed.
                 log.debug(
                     "[EVENT READER] Failed to authenticate WebSocket connection. This is likely due to a session timeout."
                 )
             except (TimeoutError, aiohttp.ClientError, ServiceUnavailable, UnexpectedResponse) as err:
+                failure_type = type(err).__name__
                 # status = 401 (HTTP):                      WebSocket Authentication failure
                 # errno = 104 (Socket errno.ECONNRESET):    Connection reset by peer
                 log.debug(
@@ -373,8 +376,9 @@ class WebSocketClient:
             # every 10 failed connect attempts log warning
             if connect_attempts % 10 == 0:
                 log.warning(
-                    "[EVENT READER] %s attempts to (re)connect Alarm.com WebSocket endpoint failed.",
-                    connect_attempts,
+                    "[EVENT READER] %s attempts to (re)connect Alarm.com WebSocket endpoint failed. "
+                    "Last failure during %s (%s). Retrying in %s seconds.",
+                    connect_attempts, stage, failure_type, reconnect_wait,
                 )
 
             self._set_state(WebSocketState.WAITING)
