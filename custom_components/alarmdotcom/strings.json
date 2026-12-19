@@ -201,5 +201,21 @@
         "extra_fields": {
             "value": "Value"
         }
+    },
+    "issues": {
+        "duplicate_entry": {
+            "title": "Confirm cleanup of an unused duplicate Alarm.com entry",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Remove the unused duplicate entry?",
+                        "description": "Remove the redundant entry {duplicate} and its unused hub. Keep the working entry {owner}, including its original entity and device IDs. Check any external references to the duplicate entry before submitting. Closing this dialog leaves the entry and hub in place."
+                    }
+                },
+                "abort": {
+                    "cleanup_not_safe": "Cleanup was stopped because ownership, settings or registry references changed. Nothing further was removed. Reload the integration to reassess the duplicate."
+                }
+            }
+        }
     }
 }

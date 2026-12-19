@@ -80,3 +80,30 @@ async def test_successful_thermostat_write_requests_readback():
     with pytest.raises(TimeoutError):
         await controller.set_state("zone", cool_setpoint=25)
     assert bridge.request_reconcile.call_count == 1
+
+
+@pytest.mark.parametrize(("reading", "age", "expected"), [(68, 3.5, 71), (72, 3.5, 72), (68, 11, 68)])
+async def test_temperature_snapshot_after_event(reading, age, expected, monkeypatch):
+    """Keep other fields and allow a second snapshot to confirm a real reversal."""
+    clock = MagicMock(return_value=100.0)
+    monkeypatch.setattr("_pyalarmdotcomajax.controllers.thermostats.time", SimpleNamespace(monotonic=clock))
+    bridge = SimpleNamespace(auth_controller=SimpleNamespace(use_celsius=False), request_reconcile=MagicMock())
+    controller = ThermostatController(bridge)
+    device = SimpleNamespace(
+        id="thermostat",
+        attributes=SimpleNamespace(ambient_temp=68, forwarding_ambient_temp=68, is_paired=False),
+        api_resource=SimpleNamespace(attributes={}),
+    )
+    message = PropertyChangeWSMessage.from_dict({
+        "UnitId": 900001, "DeviceId": 1200, "Property": 1, "PropertyValue": 7100,
+        "ReportedDateUtc": "2026-12-18T12:00:00Z",
+    })
+    await controller._handle_event(device, message)
+    clock.return_value += age
+    snapshot = SimpleNamespace(id=device.id, attributes={
+        "ambientTemp": reading, "forwardingAmbientTemp": reading, "fanMode": 2,
+    })
+    result = controller._prepare_refresh_resource(snapshot, 103.0)
+    assert result.attributes == {"ambientTemp": expected, "forwardingAmbientTemp": expected, "fanMode": 2}
+    assert snapshot.attributes["ambientTemp"] == reading
+    assert controller._prepare_refresh_resource(snapshot, 106.0) is snapshot

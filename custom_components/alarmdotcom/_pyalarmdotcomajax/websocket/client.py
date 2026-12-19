@@ -296,6 +296,11 @@ class WebSocketClient:
                         # (RECONNECTED already triggers a full refresh in every controller.)
                         self._bridge.request_reconcile("websocket connected")
 
+                    if connect_attempts > 10:
+                        log.warning(
+                            "[EVENT READER] WebSocket recovered on attempt %s after repeated retries.",
+                            connect_attempts,
+                        )
                     connect_attempts = 1
                     log.info("[EVENT READER] Connected to WebSocket")
                     remaining = max(0, WS_TOKEN_LIFETIME_S - (time.monotonic() - token_requested_at))

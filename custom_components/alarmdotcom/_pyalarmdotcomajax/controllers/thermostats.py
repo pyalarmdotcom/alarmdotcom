@@ -3,6 +3,8 @@
 
 import logging
 import math
+import time
+from copy import copy
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
@@ -28,6 +30,7 @@ from _pyalarmdotcomajax.websocket.messages import (
 if TYPE_CHECKING:
     from _pyalarmdotcomajax import AlarmBridge
     from _pyalarmdotcomajax.models import AdcResourceT
+    from _pyalarmdotcomajax.models.jsonapi import Resource
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +70,28 @@ class ThermostatController(BaseController[Thermostat]):
         """Initialize controller."""
 
         super().__init__(bridge, data_provider, target_device_ids)
+        self._recent_temperatures: dict[str, tuple[float, float, float]] = {}
+
+    def _prepare_refresh_resource(self, resource: "Resource", fetch_started: float | None) -> "Resource":
+        """Defer one immediate echo of the pre-event reading, preserving unrelated fields."""
+        recent = self._recent_temperatures.pop(resource.id, None)
+        if recent is None:
+            return resource
+        previous, current, deadline = recent
+        values = resource.attributes
+        forwarded = values.get("forwardingAmbientTemp")
+        if (time.monotonic() > deadline or values.get("ambientTemp") != previous
+                or forwarded not in (None, previous) or values.get("isPaired")):
+            return resource
+
+        # The catalog has no reliable sample timestamp. Accept the next read
+        # even if it confirms a genuine return to the prior temperature.
+        snapshot = copy(resource)
+        snapshot.attributes = {**values, "ambientTemp": current}
+        if forwarded is not None:
+            snapshot.attributes["forwardingAmbientTemp"] = current
+        self._request_reconcile("verify thermostat temperature after conflicting snapshot")
+        return snapshot
 
     async def _inject_attributes(self, resource: Thermostat) -> Thermostat:
         """Inject uses_celsius from the Identity model into Thermostats."""
@@ -201,6 +226,12 @@ class ThermostatController(BaseController[Thermostat]):
                 uses_remote_reading = attributes.is_paired or (
                     forwarded is not None and forwarded != attributes.ambient_temp
                 )
+                resource_id = getattr(adc_resource, "id", None)
+                if isinstance(resource_id, str):
+                    self._recent_temperatures.pop(resource_id, None)
+                    previous = attributes.ambient_temp
+                    if not uses_remote_reading and previous is not None and previous != adjusted_value:
+                        self._recent_temperatures[resource_id] = (previous, adjusted_value, time.monotonic() + 10)
                 if not uses_remote_reading and forwarded is not None:
                     updated_data["forwardingAmbientTemp"] = adjusted_value
                 self._request_reconcile("thermostat temperature changed")

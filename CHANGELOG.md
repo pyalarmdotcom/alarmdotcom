@@ -8,6 +8,11 @@
 
 ---
 
+## 2026.12.19b0 (beta)
+
+- Preserve populated hub ownership, offer confirmed duplicate repairs, defer one stale thermostat reading and report WebSocket recovery after extended retries.
+- [Release notes](release-notes/2026.12.19b0.md)
+
 ## 2026.12.18b0 (beta)
 
 - Thanks to @Wheemer for frozen WebRTC recovery and fresh native MJPEG viewer URLs (#232 and #233). WebSocket retry warnings now report the last failing stage and exception class.
