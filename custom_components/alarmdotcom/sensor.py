@@ -103,8 +103,8 @@ async def async_setup_entry(
         AdcRefreshErrorSensor(hub),
         AdcHealthSensor(hub, "last_successful_refresh", "Last successful refresh", lambda h: h.api.last_successful_refresh),
         AdcHealthSensor(hub, "websocket_status", "WebSocket status", websocket_status),
-        AdcHealthSensor(hub, "websocket_reconnections", "WebSocket reconnections", lambda h: h.websocket_reconnections),
-        AdcHealthSensor(hub, "last_websocket_connection", "Last WebSocket connection", lambda h: h.last_websocket_connection),
+        AdcHealthSensor(hub, "websocket_reconnections", "WebSocket reconnections", lambda h: h.api.ws_controller.retry_handshakes),
+        AdcHealthSensor(hub, "last_websocket_connection", "Last WebSocket connection", lambda h: h.api.ws_controller.last_handshake),
         AdcHealthSensor(hub, "session_repair_attempts", "Session repair attempts", lambda h: h.api.session_repair_attempts),
     ]
     async_add_entities(all_entities)
@@ -315,6 +315,14 @@ class AdcHealthSensor(SensorEntity):
     async def async_update(self) -> None:
         """Sample the local bridge during the Home Assistant polling cycle."""
         self._attr_native_value = self._read(self.hub)
+        if self._read is websocket_status:
+            client = self.hub.api.ws_controller
+            self._attr_extra_state_attributes = {} if client is None else {
+                "transport_state": client.state.value,
+                "stable_reconnections": self.hub.websocket_reconnections,
+                "device_events": client.device_events,
+                "last_device_event": client.last_device_event.isoformat() if client.last_device_event else None,
+            }
 
 
 class AdcRefreshErrorSensor(SensorEntity):
@@ -529,6 +537,9 @@ class AdcWaterMeterSensorEntity(SensorEntity):
     def _refresh_from_meter(self) -> None:
         """Refresh state, availability, and unit from the WaterMeter resource."""
         meter = self.hub.api.water_meters.get(self.resource_id)
+        if self.entity_description.key == "water_issues_count":
+            required = getattr(meter.attributes, "requires_calibration_setup", None) if meter else None
+            self._attr_extra_state_attributes = {"requires_calibration_setup": required} if isinstance(required, bool) else {}
         self._attr_available = self.hub.available and meter is not None
         if meter is None:
             self._attr_native_value = None

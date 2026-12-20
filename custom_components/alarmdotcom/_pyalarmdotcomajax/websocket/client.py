@@ -8,7 +8,7 @@ import random
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from functools import partial
 from typing import TYPE_CHECKING, Literal, NoReturn
@@ -136,6 +136,10 @@ class WebSocketClient:
         self._ws_endpoint: str | None = None
 
         self._state = WebSocketState.DISCONNECTED
+        self.last_handshake: datetime | None = None
+        self.retry_handshakes = 0
+        self.last_device_event: datetime | None = None
+        self.device_events = 0
 
         self._event_queue: asyncio.Queue = asyncio.Queue()
         self._background_tasks: list[asyncio.Task] = []
@@ -408,6 +412,11 @@ class WebSocketClient:
             self._event_queue.put_nowait(msg.data)
             self._event_history.append(msg.data)
 
+    def _record_device_event(self) -> None:
+        """Count only decoded events delivered to the broker, never HTTP refreshes."""
+        self.last_device_event = datetime.now(UTC)
+        self.device_events += 1
+
     def _emit_device_activity(self, payload: object) -> bool:
         """Decode confirmed scene and video events from either ADC field casing."""
         if not isinstance(payload, dict):
@@ -450,6 +459,7 @@ class WebSocketClient:
                 msg_json = str(raw_message)
 
                 if self._emit_device_activity(json.loads(msg_json)):
+                    self._record_device_event()
                     continue
                 msg_tester = WebSocketMessageTester.from_json(msg_json)
 
@@ -494,6 +504,7 @@ class WebSocketClient:
 
                 if converted_message:
                     self._emit_resource(converted_message)
+                    self._record_device_event()
                 else:
                     log.warning("[EVENT PROCESSOR] Unprocessable message received; values omitted.")
 
@@ -630,6 +641,11 @@ class WebSocketClient:
         """Publish state and retain at most one current stability notification."""
         if self._state == state and reconnect_wait is None:
             return
+        # Capture transport facts before the delayed, stable recovery notification.
+        if state in (WebSocketState.CONNECTED, WebSocketState.RECONNECTED):
+            self.last_handshake = datetime.now(UTC)
+            if state == WebSocketState.RECONNECTED:
+                self.retry_handshakes += 1
         self._state_generation += 1
         state_generation = self._state_generation
         run_generation = self._run_generation

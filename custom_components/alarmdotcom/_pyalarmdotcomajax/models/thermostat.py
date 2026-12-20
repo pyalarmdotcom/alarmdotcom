@@ -27,7 +27,7 @@ class TemperatureDeviceAttributes(BaseManagedDeviceAttributes[DeviceState], Gene
 
     # fmt: off
     ambient_temp: float | None = field(metadata={"description": "The current temperature reported by the device."}, default=None)
-    has_rts_issue: bool = field(metadata={"description": "Does this device have a Rts issue?"}, default=False)
+    has_rts_issue: bool | None = None
     is_paired: bool = field(metadata={"description": "Is this device paired to another?"}, default=False)
     supports_humidity: bool = field(metadata={"description": "Whether the device supports humidity."}, default=False)
     humidity_level: int | None = field(metadata={"description": "The current humidity level reported by the device."}, default=None)
