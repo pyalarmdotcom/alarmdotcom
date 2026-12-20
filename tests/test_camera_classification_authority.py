@@ -219,6 +219,7 @@ async def test_delayed_detection_reports_occurrence_time_and_source(hass, monkey
         assert sensors["camera-a", "vehicle"].extra_state_attributes == {
             "last_detection_at": (BASE + timedelta(seconds=10)).isoformat(),
             "classification_source": "activity_history",
+            "reported_classifications": "vehicle",
         }
     finally:
         _stop(sensors)

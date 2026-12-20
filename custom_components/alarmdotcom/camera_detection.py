@@ -126,6 +126,7 @@ class CameraDetectionSensor(BinarySensorEntity):
         self._started_at = dt_util.utcnow()
         self._last_detection_at: datetime | None = None
         self._detection_source: str | None = None
+        self._last_classes: str | None = None
         self._cancel_clear: CALLBACK_TYPE | None = None
         self._attr_unique_id = f"{resource_id}_{classification}_detected"
         self._attr_name = f"{classification.title()} detected"
@@ -142,6 +143,7 @@ class CameraDetectionSensor(BinarySensorEntity):
         return {
             "last_detection_at": self._last_detection_at.isoformat() if self._last_detection_at else None,
             "classification_source": self._detection_source,
+            "reported_classifications": self._last_classes,
         }
 
     async def async_added_to_hass(self) -> None:
@@ -185,6 +187,7 @@ class CameraDetectionSensor(BinarySensorEntity):
         if self._last_detection_at is not None and occurred_at <= self._last_detection_at:
             return
         self._last_detection_at = occurred_at
+        self._last_classes = ", ".join(sorted(classes))
         self._detection_source = "activity_history" if isinstance(message, CameraDetectionMessage) else "websocket"
         self._stop_timer()
         self._attr_is_on = True

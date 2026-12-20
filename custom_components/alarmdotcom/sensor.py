@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Generic
 
 import _pyalarmdotcomajax as pyadc
@@ -100,6 +101,11 @@ async def async_setup_entry(
         *auto_off_summary_entities,
         *activity_feed_entities,
         AdcRefreshErrorSensor(hub),
+        AdcHealthSensor(hub, "last_successful_refresh", "Last successful refresh", lambda h: h.api.last_successful_refresh),
+        AdcHealthSensor(hub, "websocket_status", "WebSocket status", websocket_status),
+        AdcHealthSensor(hub, "websocket_reconnections", "WebSocket reconnections", lambda h: h.websocket_reconnections),
+        AdcHealthSensor(hub, "last_websocket_connection", "Last WebSocket connection", lambda h: h.last_websocket_connection),
+        AdcHealthSensor(hub, "session_repair_attempts", "Session repair attempts", lambda h: h.api.session_repair_attempts),
     ]
     async_add_entities(all_entities)
 
@@ -276,6 +282,39 @@ class AdcSensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], SensorEntity
                 if resource is not None:
                     self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS if resource.attributes.uses_celsius else UnitOfTemperature.FAHRENHEIT
             self._attr_native_value = self.entity_description.native_value_fn(self.hub, self.resource_id)
+
+
+def websocket_status(hub: AlarmHub) -> str | None:
+    """Report the live socket independently of polling health."""
+    controller = hub.api.ws_controller
+    if controller is None:
+        return None
+    return "connected" if controller.connected else "disconnected"
+
+
+class AdcHealthSensor(SensorEntity):
+    """Read cached health values without requesting cloud updates."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_should_poll = True
+
+    def __init__(self, hub: AlarmHub, key: str, name: str,
+                 read: Callable[[AlarmHub], datetime | int | str | None]) -> None:
+        """Associate the diagnostic with the existing system device."""
+        self.hub = hub
+        self._read = read
+        self._attr_name = name
+        self._attr_unique_id = f"{hub.config_entry.entry_id}_{key}"
+        if key in {"last_successful_refresh", "last_websocket_connection"}:
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        system_id = getattr(hub.api.active_system, "id", None)
+        if isinstance(system_id, str) and system_id:
+            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, system_id)})
+
+    async def async_update(self) -> None:
+        """Sample the local bridge during the Home Assistant polling cycle."""
+        self._attr_native_value = self._read(self.hub)
 
 
 class AdcRefreshErrorSensor(SensorEntity):

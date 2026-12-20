@@ -5,7 +5,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import _pyalarmdotcomajax as pyadc
@@ -117,6 +117,7 @@ class AlarmHub:
         self.available: bool = True
         self._refresh_auth_failed = False
         self.websocket_reconnections = 0
+        self.last_websocket_connection: datetime | None = None
         self._ws_dead = False
         self._reconnect_attempts: int = 0
         self._reconnect_task: asyncio.Task | None = None
@@ -301,6 +302,7 @@ class AlarmHub:
             await self._async_handle_ws_death()
 
         elif message.current_state in (pyadc.WebSocketState.CONNECTED, pyadc.WebSocketState.RECONNECTED):
+            self.last_websocket_connection = datetime.now(UTC)
             if message.current_state == pyadc.WebSocketState.RECONNECTED:
                 self.websocket_reconnections += 1
             was_dead = self._ws_dead

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -129,15 +130,23 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
         return {"status": "fetch_failed", "error": type(err).__name__}
 
     camera_details = []
-    for camera in cameras:
+    for source_number, camera in enumerate(cameras, start=1):
         camera_id = camera.get("id")
-        detail: dict[str, Any] = {"summary": camera}
+        detail: dict[str, Any] = {"summary": camera, "source_number": source_number}
         if not isinstance(camera_id, str):
             detail["stream_info"] = {"status": "missing_camera_id"}
             camera_details.append(detail)
             continue
         try:
-            detail["stream_info"] = await camera_session.get_stream_info(camera_id)
+            stream = await camera_session.get_stream_info(camera_id)
+            detail["stream_info"] = stream
+            if not stream:
+                failures = getattr(camera_session, "stream_failures", {})
+                detail["stream_status"] = failures.get(camera_id, "no_supported_stream") if isinstance(failures, dict) else "no_supported_stream"
+            elif isinstance(stream, dict):
+                detail["stream_status"] = stream.get("streamType") if stream.get("streamType") in (
+                    "endToEnd", "janus", "mjpeg"
+                ) else "available"
         except Exception as err:
             _LOGGER.debug(
                 "Diagnostics: stream info fetch failed (%s)", type(err).__name__
@@ -145,7 +154,11 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
             detail["stream_info"] = {"status": "fetch_failed", "error": type(err).__name__}
         camera_details.append(detail)
 
-    return {"status": "ok", "cameras": camera_details}
+    result: dict[str, Any] = {"status": "ok", "cameras": camera_details}
+    checks = getattr(camera_session, "camera_identity_checks", None)
+    if isinstance(checks, int):
+        result["camera_identity_checks"] = checks
+    return result
 
 
 def _connection_health(hub: AlarmHub) -> dict[str, Any]:
@@ -165,6 +178,13 @@ def _connection_health(hub: AlarmHub) -> dict[str, Any]:
         ("reconcile_failures", hub.api.reconcile_failures),
     )
     health.update({key: value for key, value in counters if isinstance(value, int)})
+    attempts = getattr(hub.api, "session_repair_attempts", None)
+    if isinstance(attempts, int):
+        health["session_repair_attempts"] = attempts
+    last_attempt = getattr(hub.api, "last_session_repair", None)
+    if isinstance(last_attempt, datetime):
+        health["last_session_repair_attempt"] = last_attempt.isoformat()
+        health["repair_trigger"] = "authentication_rejected"
     inventory = hub.api.device_catalogs.temperature_inventory()
     if isinstance(inventory, dict):
         health["temperature_inventory"] = inventory

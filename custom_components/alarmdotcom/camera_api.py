@@ -178,6 +178,30 @@ class CameraInventoryNotProvided(CameraInventoryResponseError):
         return "Camera inventory was not provided"
 
 
+# Alarm.com web client, VideoSourceError.ts and video-source.ts.
+# Only expose known live-video labels. The provider may add codes over time.
+LIVE_VIDEO_ERRORS = {
+    1: "device_not_found",
+    2: "device_not_connected",
+    3: "live_stream_connection_failed",
+    4: "stream_disconnected",
+    5: "live_stream_timeout",
+    6: "no_permissions",
+    14: "stream_not_available",
+    17: "webrtc_ice_negotiation_failed",
+    19: "autoplay_failed",
+    20: "stun_reconnection_failed",
+    24: "data_usage_critical",
+}
+
+
+def live_video_error(code: Any) -> str:
+    """Describe an empty stream without inferring a cause from a missing code."""
+    if type(code) is not int or code == 0:
+        return "no_supported_stream"
+    return LIVE_VIDEO_ERRORS.get(code, "unknown_video_error")
+
+
 class AlarmCameraSession:
     """Manages an authenticated Alarm.com HTTP session for camera/WebRTC access."""
 
@@ -218,6 +242,8 @@ class AlarmCameraSession:
         # the AlarmBridge single-flight fix in _pyalarmdotcomajax/__init__.py.
         self._login_lock = asyncio.Lock()
         self._login_generation = 0
+        self.camera_identity_checks = 0
+        self.stream_failures: dict[str, str] = {}
         self._replacement_session: AlarmCameraSession | None = None
         # Concurrent platform setup shares one successful camera inventory.
         self._camera_list_lock = asyncio.Lock()
@@ -271,6 +297,7 @@ class AlarmCameraSession:
         async with self._login_lock:
             if self._bridge is not None:
                 if prior_generation == self._login_generation:
+                    self.camera_identity_checks += 1
                     await self._bridge.get(path="identities/", id=None)
                     self._sync_bridge_session()
                     self._login_generation += 1
@@ -753,8 +780,10 @@ class AlarmCameraSession:
                 camera_id,
             )
 
+        self.stream_failures.pop(camera_id, None)
         data = body.get("data") if isinstance(body, dict) else None
         if not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
+            self.stream_failures[camera_id] = "missing_stream_attributes"
             return None
         top_attrs = data["attributes"]
         if top_attrs.get("isMjpeg") is True and validated_mjpeg_url(top_attrs.get("proxyUrl")) is not None:
@@ -844,20 +873,8 @@ class AlarmCameraSession:
             )
             return config
 
-        _LOGGER.debug(
-            "No WebRTC config found for camera %s. "
-            "errorEnum=%s, isMjpeg=%s, janusGatewayUrl=%s, "
-            "janusToken=%s, proxyUrl=%s. "
-            "included types: %s. Top-level keys: %s",
-            camera_id,
-            top_attrs.get("errorEnum"),
-            top_attrs.get("isMjpeg"),
-            "set" if top_attrs.get("janusGatewayUrl") else "empty",
-            "set" if top_attrs.get("janusToken") else "empty",
-            "set" if top_attrs.get("proxyUrl") else "empty",
-            [inc.get("type") for inc in included],
-            list(top_attrs.keys()),
-        )
+        self.stream_failures[camera_id] = live_video_error(top_attrs.get("errorEnum"))
+        _LOGGER.debug("No supported video configuration (%s).", self.stream_failures[camera_id])
         return None
 
     async def close(self) -> None:

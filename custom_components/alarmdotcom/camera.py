@@ -81,12 +81,13 @@ async def async_setup_entry(
         [
             AlarmDotComCamera(
                 camera_session, cam, entry.entry_id, refresh_interval,
+                source_number=source_number,
                 on_demand=entry.options.get(CONF_CAMERA_ON_DEMAND, False) is True,
                 preferred_transport=entry.options.get(
                     CONF_CAMERA_STREAM_TRANSPORT, CONF_OPTIONS_DEFAULT[CONF_CAMERA_STREAM_TRANSPORT]
                 ),
             )
-            for cam in cameras
+            for source_number, cam in enumerate(cameras, start=1)
         ]
     )
 
@@ -104,11 +105,13 @@ class AlarmDotComCamera(Camera):
         entry_id: str,
         token_refresh_interval: timedelta,
         *,
+        source_number: int = 1,
         preferred_transport: str = "endToEnd",
         on_demand: bool = False,
     ) -> None:
         """Initialize the camera."""
         super().__init__()
+        self._source_number = source_number
         self._session = session
         self._id = info["id"]
         self._name = info.get("description", self._id)
@@ -268,8 +271,10 @@ class AlarmDotComCamera(Camera):
                 if (self._last_empty_stream_warning is None
                         or now - self._last_empty_stream_warning >= 1800):
                     _LOGGER.warning(
-                        "Empty stream info returned for camera. Background retry eligible in %.0f seconds. "
+                        "Empty stream info returned for camera source %s (%s). Background retry eligible in %.0f seconds. "
                         "Opening the Alarm.com WebRTC card requests fresh stream information.",
+                        self._source_number,
+                        getattr(self._session, "stream_failures", {}).get(self._id, "no_supported_stream"),
                         self._retry_stream_after - now,
                     )
                     self._last_empty_stream_warning = now

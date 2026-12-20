@@ -8,6 +8,11 @@
 
 ---
 
+## 2026.12.20b0 (beta)
+
+- Expose cached account health, camera source numbers and detection classifications. Test against Home Assistant 2026.12.2.
+- [Release notes](release-notes/2026.12.20b0.md)
+
 ## 2026.12.19b0 (beta)
 
 - Preserve populated hub ownership, offer confirmed duplicate repairs, defer one stale thermostat reading and report WebSocket recovery after extended retries.

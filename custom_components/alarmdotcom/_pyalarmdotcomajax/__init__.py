@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import urlencode
@@ -280,6 +280,9 @@ class AlarmBridge:
         self._auth_controller = AuthenticationController(
             self, username, password, mfa_token
         )
+        self.last_successful_refresh: datetime | None = None
+        self.session_repair_attempts = 0
+        self.last_session_repair: datetime | None = None
         self.last_refresh_errors = 0
         self.has_completed_refresh = False
         self.reconcile_failures = 0
@@ -406,6 +409,8 @@ class AlarmBridge:
             if time.monotonic() < self._login_retry_at:
                 raise self._repeat_login_failure()
 
+            self.session_repair_attempts += 1
+            self.last_session_repair = datetime.now(UTC)
             log.info("Attempting to repair session.")
             token = _LOGIN_IN_PROGRESS.set(True)
             try:
@@ -708,6 +713,8 @@ class AlarmBridge:
         results = await asyncio.gather(*refresh_tasks, return_exceptions=True)
         self.last_refresh_errors = sum(isinstance(result, Exception) for result in results)
         self.has_completed_refresh = True
+        if not self.last_refresh_errors:
+            self.last_successful_refresh = datetime.now(UTC)
 
         # One controller failing must not stop the others, but an authentication failure has to reach the
         # caller: it is how the hub learns that the session cannot be repaired and reauthentication is needed.
