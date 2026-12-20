@@ -156,7 +156,7 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
 
     result: dict[str, Any] = {"status": "ok", "cameras": camera_details}
     checks = getattr(camera_session, "camera_identity_checks", None)
-    if isinstance(checks, int):
+    if camera_details and isinstance(checks, int):
         result["camera_identity_checks"] = checks
     return result
 
