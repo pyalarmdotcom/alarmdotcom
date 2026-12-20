@@ -489,7 +489,7 @@ class AdcClimateEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], ClimateEnti
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose explicit thermostat-level remote sensor trouble, including a cleared flag."""
-        attributes = dict(self._attr_extra_state_attributes or {})
+        attributes = dict(getattr(self, "_attr_extra_state_attributes", None) or {})
         resource = self.controller.get(self.resource_id)
         issue = getattr(resource.attributes, "has_rts_issue", None) if resource else None
         if isinstance(issue, bool):
