@@ -46,6 +46,7 @@ KEEP_ALIVE_SIGNAL_INTERVAL_S = 60
 # The reader never gives up (see _event_reader); this caps how long it waits between attempts, so service resumes
 # within minutes of Alarm.com or the internet coming back.
 MAX_RECONNECT_WAIT_S = 5 * 60
+STABLE_CONNECTION_S = 5
 
 # Alarm.com's websocket token is short-lived: the server closes the connection
 # with code 1008 ("rejected token") about five minutes after it is issued.
@@ -138,6 +139,8 @@ class WebSocketClient:
         self._state = WebSocketState.DISCONNECTED
         self.last_handshake: datetime | None = None
         self.retry_handshakes = 0
+        self.last_close_code: int | None = None
+        self.retry_delay_s: int | None = None
         self.last_device_event: datetime | None = None
         self.device_events = 0
 
@@ -253,6 +256,12 @@ class WebSocketClient:
     # LONG-RUNNING BACKGROUND TASKS #
     #################################
 
+    @staticmethod
+    def _retry_delay(attempts: int) -> int:
+        """Back off repeated failures with jitter and a nonzero floor."""
+        ceiling = min(10 * attempts, MAX_RECONNECT_WAIT_S)
+        return round(ceiling * (0.5 + 0.5 * random.random()))  # noqa: S311
+
     async def _event_reader(self) -> NoReturn:
         """Maintain connection with server and read events from stream."""
 
@@ -263,6 +272,7 @@ class WebSocketClient:
         while True:
             self._check_run(generation)
             connect_attempts += 1
+            self.retry_delay_s = None
             self._set_state(WebSocketState.CONNECTING)
 
             failure_type = "stream closed"
@@ -300,12 +310,6 @@ class WebSocketClient:
                         # (RECONNECTED already triggers a full refresh in every controller.)
                         self._bridge.request_reconcile("websocket connected")
 
-                    if connect_attempts > 10:
-                        log.warning(
-                            "[EVENT READER] WebSocket recovered on attempt %s after repeated retries.",
-                            connect_attempts,
-                        )
-                    connect_attempts = 1
                     log.info("[EVENT READER] Connected to WebSocket")
                     remaining = max(0, WS_TOKEN_LIFETIME_S - (time.monotonic() - token_requested_at))
                     try:
@@ -322,20 +326,24 @@ class WebSocketClient:
                         # Transport errors and cancellation also leave the stream.
                         # Clear availability before awaiting the close handshake.
                         if generation == self._run_generation:
+                            # Count only time spent reading, never a slow close handshake.
+                            if time.monotonic() - stage_started >= STABLE_CONNECTION_S:
+                                connect_attempts = 1
                             self._set_state(WebSocketState.CONNECTING if planned_refresh else WebSocketState.DISCONNECTED)
 
                 if planned_refresh:
                     connect_attempts = 0
                     continue
 
-                if log.isEnabledFor(logging.DEBUG):
-                    close_code: aiohttp.WSCloseCode | int | None = websocket.close_code
-                    with contextlib.suppress(AttributeError, ValueError):
-                        if websocket.close_code:
-                            # Code 1008 indicates token rejection; proactive rotation should preempt it.
-                            close_code = aiohttp.WSCloseCode(int(websocket.close_code))
-
-                    log.debug("[EVENT READER] WebSocket Connection Closed (%s)", close_code)
+                code = getattr(websocket, "close_code", None)
+                self.last_close_code = int(code) if isinstance(code, int) else None
+                log.debug("[EVENT READER] WebSocket Connection Closed (%s)", self.last_close_code)
+                if self.last_close_code == aiohttp.WSCloseCode.POLICY_VIOLATION:
+                    # Ember discards the rejected token. Never log a reason or signed URL.
+                    self._token = None
+                    failure_type = "policy violation 1008"
+                    if connect_attempts == 1:
+                        log.warning("[EVENT READER] WebSocket closed with 1008. Retrying with a fresh token.")
 
             except OtpRequired:
                 log.error(
@@ -370,9 +378,8 @@ class WebSocketClient:
             # hour of an Alarm.com or internet outage) while emitting DISCONNECTED rather than DEAD, so nothing
             # restarted it and Home Assistant kept reporting the integration available with no live updates.
 
-            reconnect_wait = round(
-                min(10 * connect_attempts * random.random(), MAX_RECONNECT_WAIT_S)  # noqa: S311
-            )
+            reconnect_wait = self._retry_delay(connect_attempts)
+            self.retry_delay_s = reconnect_wait
 
             log.debug(
                 "[EVENT READER] WebSocket Disconnected - Reconnect attempt %s will be attempted in %s seconds.",
@@ -659,7 +666,7 @@ class WebSocketClient:
 
         async def emit_state_after_delay() -> None:
             """Only the current connection can publish five-second stability."""
-            await asyncio.sleep(5)
+            await asyncio.sleep(STABLE_CONNECTION_S)
             if (run_generation == self._run_generation
                     and state_generation == self._state_generation and self.connected):
                 self._emit_ws_state(WebSocketState.RECONNECTED, None)

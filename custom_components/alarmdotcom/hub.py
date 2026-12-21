@@ -7,6 +7,7 @@ import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import _pyalarmdotcomajax as pyadc
 import aiohttp
@@ -72,6 +73,11 @@ class _HAAlarmBridge(AlarmBridge):
         # disabled while retaining automatic PONG replies to server PINGs.
         kwargs.setdefault("heartbeat", None)
         kwargs.setdefault("autoping", True)
+        # Match the portal's WebSocket handshake. Use only the configured
+        # account site (including TELUS), never the token response or a path.
+        site = getattr(self, "base_url", None)
+        if isinstance(site, str) and site.startswith("https://"):
+            kwargs.setdefault("origin", f"https://{urlsplit(site).netloc}")
         # ws_connect(timeout=...) controls WebSocket close/receive behavior,
         # not HTTP connect/read deadlines. Isolate the HTTP budget in a borrowed-
         # connector session; never mutate the shared REST session's timeout.

@@ -319,6 +319,8 @@ class AdcHealthSensor(SensorEntity):
             client = self.hub.api.ws_controller
             self._attr_extra_state_attributes = {} if client is None else {
                 "transport_state": client.state.value,
+                "last_close_code": getattr(client, "last_close_code", None),
+                "retry_delay_s": getattr(client, "retry_delay_s", None),
                 "stable_reconnections": self.hub.websocket_reconnections,
                 "device_events": client.device_events,
                 "last_device_event": client.last_device_event.isoformat() if client.last_device_event else None,

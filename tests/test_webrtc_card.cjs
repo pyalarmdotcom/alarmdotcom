@@ -844,3 +844,162 @@ test("malformed diagnostic numbers are rejected without coercion or private exce
   assert.equal(sample.error_code, undefined);
   assert(!JSON.stringify(records).includes("synthetic-private-value"));
 });
+
+
+async function playingTransport(transport) {
+  const env = loadCard();
+  const { card, context } = env;
+  const counters = { closed: 0, stopped: 0, frames: 10 };
+  context.RTCPeerConnection = class {
+    constructor() { this.iceConnectionState = "connected"; this.connectionState = "connected"; }
+    close() { counters.closed++; }
+  };
+  context.WebSocket = class { static OPEN = 1; constructor() { this.readyState = 1; } send() {} close() {} };
+  const stream = { getTracks: () => [{ stop: () => { counters.stopped++; } }] };
+  const video = { paused: false, srcObject: null, getVideoPlaybackQuality: () => ({ totalVideoFrames: counters.frames }) };
+  card.querySelector = () => video;
+  card.renderPlaceholder = () => {};
+  card._openJanusWebSocket = async () => new context.WebSocket();
+  if (transport === "legacy") await card._startLegacy({}); else await card._startJanus({});
+  card.pc.ontrack({ streams: [stream] });
+  card._startMediaMonitor(card._streamGeneration);
+  const tick = (moving) => {
+    env.clock.now += 5000;
+    if (moving) counters.frames++;
+    env.timers.get(card._mediaTimer)();
+  };
+  tick(true);
+  return { ...env, counters, video, stream, tick };
+}
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} transient ICE disconnection preserves the peer, video and retry budget`, async () => {
+    const { card, counters, video, stream, tick } = await playingTransport(transport);
+    const pc = card.pc;
+    pc.iceConnectionState = "disconnected";
+    pc.oniceconnectionstatechange();
+    assert.equal(card.pc, pc, "a transient ICE state must not close the established peer");
+    tick(true);
+    card.ws.onclose(); // A signaling drop during the same brief ICE blip is not RTP loss.
+    pc.iceConnectionState = "connected";
+    pc.oniceconnectionstatechange();
+    assert.equal(card.pc, pc);
+    assert.equal(video.srcObject, stream);
+    assert.equal(counters.closed, 0);
+    assert.equal(counters.stopped, 0);
+    assert.equal(card._retryCount, 0);
+  });
+
+  test(`${transport} signaling close leaves actively advancing RTP uninterrupted`, async () => {
+    const { card, counters, video, stream, tick } = await playingTransport(transport);
+    const pc = card.pc;
+    const ws = card.ws;
+    ws.onclose();
+    assert.equal(card.pc, pc, "signaling closure must not close a peer carrying moving video");
+    for (let i = 0; i < 12; i++) tick(true);
+    assert.equal(card.pc, pc);
+    assert.equal(video.srcObject, stream);
+    assert.equal(card.ws, null);
+    assert.equal(ws.onmessage, null);
+    assert.equal(counters.closed, 0);
+    assert.equal(counters.stopped, 0);
+    assert.equal(card._retryCount, 0);
+    assert.equal(card._connected, true);
+  });
+
+  test(`${transport} loss of RTP after signaling close still triggers bounded recovery`, async () => {
+    const { card, counters, tick } = await playingTransport(transport);
+    card.ws.onclose();
+    for (let i = 0; i < 6; i++) tick(false);
+    assert.equal(card.pc, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(counters.stopped, 1);
+    assert.equal(card._retryCount, 1);
+  });
+
+  test(`${transport} failed ICE still recovers immediately and ignores stale closes`, async () => {
+    const { card, counters } = await playingTransport(transport);
+    const staleClose = card.ws.onclose;
+    card.pc.iceConnectionState = "failed";
+    card.pc.oniceconnectionstatechange();
+    staleClose();
+    assert.equal(card.pc, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(card._retryCount, 1);
+  });
+
+  test(`${transport} a closed signaling channel without recent video cannot preserve a dead peer`, async () => {
+    const { card, clock, counters } = await playingTransport(transport);
+    clock.now += 11000;
+    card.ws.onclose();
+    assert.equal(card.pc, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(card._retryCount, 1);
+  });
+}
+
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} late signaling work cannot interrupt media retained after socket closure`, async () => {
+    const { card, counters } = await playingTransport(transport);
+    let reject;
+    const queued = card._signalingHandler(card._streamGeneration, () => new Promise((_resolve, fail) => { reject = fail; }));
+    const pending = queued({});
+    card.ws.onclose();
+    reject(new Error("synthetic-private-negotiation"));
+    await pending;
+    await queued({}); // A previously queued message from the now-closed socket.
+    assert.equal(counters.closed, 0);
+    assert.equal(counters.stopped, 0);
+    assert.equal(card._retryCount, 0);
+    assert.ok(card.pc);
+  });
+}
+
+
+for (const transport of ["legacy", "janus"]) {
+  for (const state of ["failed", "closed"]) {
+    test(`${transport} aggregate peer ${state} recovers even if ICE still says connected`, async () => {
+      const { card, counters } = await playingTransport(transport);
+      const pc = card.pc;
+      const staleState = pc.onconnectionstatechange;
+      card.ws.onclose();
+      pc.connectionState = state;
+      pc.onconnectionstatechange();
+      staleState();
+      assert.equal(card.pc, null);
+      assert.equal(counters.closed, 1);
+      assert.equal(counters.stopped, 1);
+      assert.equal(card._retryCount, 1);
+    });
+  }
+
+  test(`${transport} final removal releases the retained peer, media and monitoring`, async () => {
+    const { card, counters, timers } = await playingTransport(transport);
+    card.ws.onclose();
+    card.isConnected = false;
+    card.disconnectedCallback();
+    timers.get(card._disconnectGrace)();
+    assert.equal(card.pc, null);
+    assert.equal(card.ws, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(counters.stopped, 1);
+    assert.equal(card._mediaTimer, null);
+    assert.equal(card._removeMediaMonitor, null);
+    assert.equal(card._stableTimer, null);
+  });
+}
+
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} missing frame counters cannot suppress recovery after signaling loss`, async () => {
+    const { card, counters, video, tick } = await playingTransport(transport);
+    card.ws.onclose();
+    video.getVideoPlaybackQuality = () => { throw new Error("unsupported"); };
+    for (let i = 0; i < 6; i++) tick(false);
+    assert.equal(card.pc, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(counters.stopped, 1);
+    assert.equal(card._retryCount, 1);
+  });
+}

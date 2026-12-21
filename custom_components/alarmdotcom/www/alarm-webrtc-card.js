@@ -452,6 +452,28 @@ class AlarmWebRTCCard extends HTMLElement {
     this.renderPlaceholder("Refreshing session...");
   }
 
+  _retainAdvancingMedia(ws, pc, generation) {
+    // Signaling and RTP have separate lifetimes. A closed websocket does not
+    // justify stopping a connected peer whose decoded video is still moving.
+    if (generation !== this._streamGeneration || this.ws !== ws || this.pc !== pc ||
+        !this._connected || this._lastMediaProgress === null ||
+        performance.now() - this._lastMediaProgress > 10000 ||
+        !["connected", "completed", "disconnected"].includes(pc.iceConnectionState) ||
+        ["failed", "closed"].includes(pc.connectionState)) return false;
+    ws.onclose = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    this.ws = null;
+    if (this._janusKeepalive) {
+      clearInterval(this._janusKeepalive);
+      this._janusKeepalive = null;
+    }
+    // Keep the existing media-progress monitor. It will recover if RTP stops;
+    // there is no credential replay, replacement peer or extra retry timer.
+    this._log("Signaling closed; preserving advancing video");
+    return true;
+  }
+
   _teardownStream(resetConfig = true) {
     // Invalidate old callbacks before closing: a late close must not kill a replacement stream.
     this._streamGeneration += 1;
@@ -583,7 +605,9 @@ class AlarmWebRTCCard extends HTMLElement {
       const media = { media_progress: suspend ? "suspended" : current === null ? "unavailable" : advancing ? "advancing" : "stalled",
         stalled_ms: Math.max(0, Math.floor(now - lastProgress)) };
       void this._sampleDiagnostics(this.pc, generation, media);
-      if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null)) {
+      const transportLost = this.ws === null || this.pc?.iceConnectionState === "disconnected" ||
+        this.pc?.connectionState === "disconnected";
+      if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null || transportLost)) {
         this._diagnostic("media_stall", { ...media, ice_state: this.pc?.iceConnectionState, connection_state: this.pc?.connectionState });
         this._scheduleRetry(this._connected ? "Video stalled" : "Stream startup timeout");
         return;
@@ -597,11 +621,12 @@ class AlarmWebRTCCard extends HTMLElement {
     // Event dispatch does not await promises. Consume negotiation failures so
     // rejected SDP cannot leave a stuck peer or leak payloads via the console.
     return async (event) => {
-      if (generation !== this._streamGeneration) return;
+      const ws = this.ws;
+      if (generation !== this._streamGeneration || !ws) return;
       try {
         await handler(event);
       } catch {
-        if (generation === this._streamGeneration) this._scheduleRetry("Signaling negotiation failed");
+        if (generation === this._streamGeneration && this.ws === ws) this._scheduleRetry("Signaling negotiation failed");
       }
     };
   }
@@ -673,7 +698,10 @@ class AlarmWebRTCCard extends HTMLElement {
       if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
     };
     pc.onconnectionstatechange = () => {
-      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      if (generation !== this._streamGeneration || pc !== this.pc) return;
+      this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      // DTLS/aggregate peer failure need not produce a separate ICE failure.
+      if (["failed", "closed"].includes(pc.connectionState)) this._scheduleRetry("Peer connection ended");
     };
 
     const video = this.querySelector("video");
@@ -705,7 +733,8 @@ class AlarmWebRTCCard extends HTMLElement {
       const s = pc.iceConnectionState;
       this._diagnostic("ice_state", { ice_state: s, connection_state: pc.connectionState });
       this._log("Legacy ICE state", s);
-      if (s === "disconnected" || s === "failed" || s === "closed") {
+      // DISCONNECTED is recoverable; let ICE and the media watchdog settle it.
+      if (s === "failed" || s === "closed") {
         this._teardownStream(false);
         this._scheduleRetry(`Legacy ICE ${s}`);
       }
@@ -812,6 +841,7 @@ class AlarmWebRTCCard extends HTMLElement {
 
     ws.onclose = () => {
       if (generation !== this._streamGeneration) return;
+      if (this._retainAdvancingMedia(ws, pc, generation)) return;
       const wasConnected = this._connected;
       this._log("Legacy WS closed");
       this._connected = false;
@@ -925,7 +955,10 @@ class AlarmWebRTCCard extends HTMLElement {
       if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
     };
     pc.onconnectionstatechange = () => {
-      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      if (generation !== this._streamGeneration || pc !== this.pc) return;
+      this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      // DTLS/aggregate peer failure need not produce a separate ICE failure.
+      if (["failed", "closed"].includes(pc.connectionState)) this._scheduleRetry("Peer connection ended");
     };
 
     const video = this.querySelector("video");
@@ -957,7 +990,8 @@ class AlarmWebRTCCard extends HTMLElement {
       const s = pc.iceConnectionState;
       this._diagnostic("ice_state", { ice_state: s, connection_state: pc.connectionState });
       this._log("Janus ICE state", s);
-      if (s === "disconnected" || s === "failed" || s === "closed") {
+      // DISCONNECTED is recoverable; let ICE and the media watchdog settle it.
+      if (s === "failed" || s === "closed") {
         this._teardownStream(false);
         this._scheduleRetry(`Janus ICE ${s}`);
       }
@@ -1189,6 +1223,7 @@ class AlarmWebRTCCard extends HTMLElement {
 
     ws.onclose = () => {
       if (generation !== this._streamGeneration) return;
+      if (this._retainAdvancingMedia(ws, pc, generation)) return;
       const wasConnected = this._connected;
       this._log("Janus WS closed");
       this._connected = false;
