@@ -9,10 +9,12 @@ permissions:
 
 concurrency:
   group: beta-publish-${{ github.ref }}
-  cancel-in-progress: false
+  # A superseding explicit beta must revalidate the new head.
+  cancel-in-progress: ${{ startsWith(github.event.head_commit.message, 'beta: publish v') }}
 
 jobs:
   validate:
+    timeout-minutes: 12
     if: >-
       startsWith(github.event.head_commit.message, 'beta: publish v')
     runs-on: ubuntu-latest

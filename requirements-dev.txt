@@ -15,3 +15,4 @@ pytest-asyncio == 1.5.0
 PyTurboJPEG==2.6.1
 # The 2026.12.2 pytest fixture patches habluetooth.util.recover_adapter, removed in 10.
 habluetooth==9.0.0
+pytest-timeout==2.4.0
