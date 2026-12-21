@@ -48,7 +48,7 @@ async def test_socket_phase_budgets_and_shared_session_lifecycle(hass, monkeypat
         monkeypatch.setattr(module, "WS_CONNECT_TIMEOUT_S", budget)
         monkeypatch.setattr(module, "WS_UPGRADE_READ_TIMEOUT_S", budget)
     monkeypatch.setattr(ws_module, "WS_CONNECT_TIMEOUT_S", budget)
-    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     release = asyncio.Event()
     sent = asyncio.Event()
     observed = []

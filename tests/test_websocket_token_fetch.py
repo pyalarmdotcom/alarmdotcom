@@ -56,7 +56,7 @@ async def assert_reader_recovers(first_result, monkeypatch):
     valid = SimpleNamespace(value=TOKEN, metadata={"endpoint": ENDPOINT})
     client._bridge.get = AsyncMock(side_effect=[first_result, valid])
     client._set_state = MagicMock(wraps=client._set_state)
-    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     connections = []
 
     @contextlib.asynccontextmanager
@@ -120,7 +120,7 @@ async def test_authentication_rejection_does_not_start_a_connection(monkeypatch)
     """Preserve the existing auth retry path without attempting an invalid socket."""
     client = make_client()
     client._bridge.get = AsyncMock(side_effect=[AuthenticationFailed("synthetic"), asyncio.CancelledError()])
-    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     with pytest.raises(asyncio.CancelledError):
         await client._event_reader()
     client._bridge.ws_connect.assert_not_called()
@@ -133,7 +133,7 @@ async def test_repeated_failed_fetches_never_open_a_socket(monkeypatch):
         ServiceUnavailable("synthetic"), BAD_RESPONSES[0],
         UnexpectedResponse("synthetic"), asyncio.CancelledError(),
     ])
-    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     with pytest.raises(asyncio.CancelledError):
         await client._event_reader()
     assert client._bridge.get.await_count == 4
@@ -154,7 +154,7 @@ async def test_failed_token_during_planned_rotation_never_connects(bad_result, m
     recovered = SimpleNamespace(value=TOKEN, metadata={"endpoint": ENDPOINT})
     client._bridge.get = AsyncMock(side_effect=[initial, bad_result, recovered])
     monkeypatch.setattr(ws_module, "WS_TOKEN_LIFETIME_S", 0.01)
-    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     connections = []
     closed = []
 
@@ -219,7 +219,7 @@ async def test_stalled_or_cancelled_fetch_never_starts_handshake(cancel, monkeyp
 
         client._bridge.get.side_effect = fetch_once
         monkeypatch.setattr(ws_module, "WS_TOKEN_FETCH_TIMEOUT_S", 0.01)
-        monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+        monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
         task = asyncio.create_task(client._event_reader())
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -234,7 +234,7 @@ async def test_repeated_failure_warning_reports_stage_without_payload(monkeypatc
     client._bridge.get = AsyncMock(
         side_effect=[TimeoutError(TOKEN) for _ in range(10)] + [asyncio.CancelledError()]
     )
-    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    monkeypatch.setattr(ws_module.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     with pytest.raises(asyncio.CancelledError):
         await client._event_reader()
     assert "Last failure during token fetch (TimeoutError)" in caplog.text

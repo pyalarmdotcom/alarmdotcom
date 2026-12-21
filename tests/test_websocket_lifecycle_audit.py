@@ -63,7 +63,7 @@ async def test_invalid_endpoint_retries_without_handshake(endpoint, monkeypatch)
     instance = client()
     instance._bridge.get = AsyncMock(side_effect=[SimpleNamespace(value=SECRET, metadata={"endpoint": endpoint}), asyncio.CancelledError()])
     instance._bridge.ws_connect.side_effect = AssertionError("No handshake expected")
-    monkeypatch.setattr(ws.random, "random", lambda: 0)
+    monkeypatch.setattr(ws.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
     with pytest.raises(asyncio.CancelledError):
         await instance._event_reader()
     instance._bridge.ws_connect.assert_not_called()
