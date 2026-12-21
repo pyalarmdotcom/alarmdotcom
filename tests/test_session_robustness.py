@@ -237,7 +237,7 @@ async def test_an_outage_while_submitting_credentials_is_not_a_wrong_password(er
 
 async def test_the_websocket_keeps_reconnecting_past_25_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     """It used to stop for good after 25, with nothing to restart it."""
-    monkeypatch.setattr(ws_client.random, "random", lambda: 0.0)  # no backoff in the test
+    monkeypatch.setattr(WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))  # no backoff in the test
 
     client = WebSocketClient(MagicMock())
     attempts_seen = asyncio.Event()
@@ -267,7 +267,7 @@ async def test_a_stalled_rotation_takes_the_reconnect_path(
     monkeypatch.setattr(ws_client, "WS_TOKEN_LIFETIME_S", 0.01)
     monkeypatch.setattr(ws_client, "WS_TOKEN_FETCH_TIMEOUT_S", 0.05)
     caplog.set_level("DEBUG", logger=ws_client.__name__)
-    monkeypatch.setattr(ws_client.random, "random", lambda: 0.0)
+    monkeypatch.setattr(WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
 
     bridge = MagicMock()
     token_calls = 0
