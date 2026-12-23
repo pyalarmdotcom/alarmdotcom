@@ -459,7 +459,7 @@ class AlarmWebRTCCard extends HTMLElement {
         !this._connected || this._lastMediaProgress === null ||
         performance.now() - this._lastMediaProgress > 10000 ||
         !["connected", "completed", "disconnected"].includes(pc.iceConnectionState) ||
-        ["failed", "closed"].includes(pc.connectionState)) return false;
+        pc.connectionState === "closed") return false;
     ws.onclose = null;
     ws.onmessage = null;
     ws.onerror = null;
@@ -605,8 +605,9 @@ class AlarmWebRTCCard extends HTMLElement {
       const media = { media_progress: suspend ? "suspended" : current === null ? "unavailable" : advancing ? "advancing" : "stalled",
         stalled_ms: Math.max(0, Math.floor(now - lastProgress)) };
       void this._sampleDiagnostics(this.pc, generation, media);
-      const transportLost = this.ws === null || this.pc?.iceConnectionState === "disconnected" ||
-        this.pc?.connectionState === "disconnected";
+      // Missing browser counters and missing signaling are not proof of RTP loss.
+      const transportLost = ["disconnected", "failed", "closed"].includes(this.pc?.iceConnectionState) ||
+        ["disconnected", "failed", "closed"].includes(this.pc?.connectionState);
       if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null || transportLost)) {
         this._diagnostic("media_stall", { ...media, ice_state: this.pc?.iceConnectionState, connection_state: this.pc?.connectionState });
         this._scheduleRetry(this._connected ? "Video stalled" : "Stream startup timeout");
@@ -700,8 +701,18 @@ class AlarmWebRTCCard extends HTMLElement {
     pc.onconnectionstatechange = () => {
       if (generation !== this._streamGeneration || pc !== this.pc) return;
       this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
-      // DTLS/aggregate peer failure need not produce a separate ICE failure.
-      if (["failed", "closed"].includes(pc.connectionState)) this._scheduleRetry("Peer connection ended");
+      // Do not interrupt recently advancing media solely on an aggregate state.
+      // Terminal ICE still recovers immediately; the watchdog bounds real stalls.
+      const recentlyAdvancing = this._lastMediaProgress !== null &&
+        performance.now() - this._lastMediaProgress <= 10000 &&
+        ["connected", "completed"].includes(pc.iceConnectionState);
+      const media = this.querySelector?.("video");
+      const suspended = !this.isConnected || document.hidden ||
+        (this._connected && media?.paused && !media.ended);
+      if (pc.connectionState === "closed" ||
+          (pc.connectionState === "failed" && !recentlyAdvancing && !suspended)) {
+        this._scheduleRetry("Peer connection ended");
+      }
     };
 
     const video = this.querySelector("video");
@@ -840,7 +851,7 @@ class AlarmWebRTCCard extends HTMLElement {
     });
 
     ws.onclose = () => {
-      if (generation !== this._streamGeneration) return;
+      if (generation !== this._streamGeneration || this.ws !== ws) return;
       if (this._retainAdvancingMedia(ws, pc, generation)) return;
       const wasConnected = this._connected;
       this._log("Legacy WS closed");
@@ -957,8 +968,18 @@ class AlarmWebRTCCard extends HTMLElement {
     pc.onconnectionstatechange = () => {
       if (generation !== this._streamGeneration || pc !== this.pc) return;
       this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
-      // DTLS/aggregate peer failure need not produce a separate ICE failure.
-      if (["failed", "closed"].includes(pc.connectionState)) this._scheduleRetry("Peer connection ended");
+      // Do not interrupt recently advancing media solely on an aggregate state.
+      // Terminal ICE still recovers immediately; the watchdog bounds real stalls.
+      const recentlyAdvancing = this._lastMediaProgress !== null &&
+        performance.now() - this._lastMediaProgress <= 10000 &&
+        ["connected", "completed"].includes(pc.iceConnectionState);
+      const media = this.querySelector?.("video");
+      const suspended = !this.isConnected || document.hidden ||
+        (this._connected && media?.paused && !media.ended);
+      if (pc.connectionState === "closed" ||
+          (pc.connectionState === "failed" && !recentlyAdvancing && !suspended)) {
+        this._scheduleRetry("Peer connection ended");
+      }
     };
 
     const video = this.querySelector("video");
@@ -1222,8 +1243,9 @@ class AlarmWebRTCCard extends HTMLElement {
     };
 
     ws.onclose = () => {
-      if (generation !== this._streamGeneration) return;
-      if (this._retainAdvancingMedia(ws, pc, generation)) return;
+      if (generation !== this._streamGeneration || this.ws !== ws) return;
+      // Janus sessions require a live control transport/keepalive or an explicit
+      // reclaim. Retaining orphaned RTP without either is not session recovery.
       const wasConnected = this._connected;
       this._log("Janus WS closed");
       this._connected = false;

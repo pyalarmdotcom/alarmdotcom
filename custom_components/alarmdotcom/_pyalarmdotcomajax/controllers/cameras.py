@@ -72,6 +72,16 @@ class CameraController(BaseController[Camera]):
                     payload = json.loads(text_rsp)
                     break
 
+            except TimeoutError:
+                # A transport timeout says nothing about which cameras still exist.
+                # Never keep an inventory across an authorization failure.
+                if attempt == 0:
+                    log.warning("Camera list timed out. Keeping the previous inventory until the next refresh.")
+                else:
+                    self._resources.clear()
+                    log.warning("Camera list timed out after reauthentication. Cleared previous inventory.")
+                return
+
             except aiohttp.ClientResponseError as err:
                 if err.status in (401, 403) and attempt == 0:
                     await self._bridge.login()
