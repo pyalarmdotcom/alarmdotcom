@@ -120,8 +120,13 @@ class PartitionController(BaseController[Partition]):
         if event is None or self.get(resource.id) is None:
             return resource
         state, event_at = event
-        if time.monotonic() - event_at >= PARTITION_EVENT_CONFLICT_WINDOW_S:
+        # A request sent during the conflict window may finish after it expires.
+        # Only a new sample requested after expiry should retire the guard.
+        requested_at = fetch_started if fetch_started is not None else time.monotonic()
+        if requested_at - event_at >= PARTITION_EVENT_CONFLICT_WINDOW_S:
             self._recent_partition_events.pop(resource.id, None)
+            if task := self._state_rechecks.pop(resource.id, None):
+                task.cancel()
             return resource
         # Do not suppress alarm indicators, transitions, or an unknown report.
         reported = PartitionState(resource.attributes.get(ATTR_STATE))
