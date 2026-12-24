@@ -6,11 +6,11 @@ of this platform that isn't per-device, so it needs its own dedicated
 coverage rather than being implicitly exercised by the per-device tests.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from custom_components.alarmdotcom._pyalarmdotcomajax.models.base import BatteryLevel
 from custom_components.alarmdotcom.const import DOMAIN
-from custom_components.alarmdotcom.sensor import AdcBatterySummarySensor
+from custom_components.alarmdotcom.sensor import AdcBatterySummarySensor, pyadc
 
 
 def _make_device(name: str, battery_level: BatteryLevel | None) -> MagicMock:
@@ -95,3 +95,21 @@ def test_attaches_to_the_system_device() -> None:
     sensor = AdcBatterySummarySensor(hub=hub, level=BatteryLevel.LOW, name="Low Battery Count")
 
     assert sensor.device_info.as_dict() == {"identifiers": {(DOMAIN, "system-1")}}
+
+
+def test_deleted_device_leaves_the_battery_summary_immediately() -> None:
+    """No further device update should be needed after a removal."""
+    device = _make_device("Window", BatteryLevel.LOW)
+    hub = _make_hub({"window": device})
+    sensor = AdcBatterySummarySensor(hub=hub, level=BatteryLevel.LOW, name="Low Battery Count")
+    assert sensor.native_value == 1
+
+    # The controller drops the resource before publishing RESOURCE_DELETED.
+    hub.api.managed_devices.values.return_value = []
+    message = pyadc.ResourceEventMessage(topic=pyadc.EventBrokerTopic.RESOURCE_DELETED, id="window")
+    with patch.object(sensor, "async_write_ha_state") as write_state:
+        sensor._event_handler(message)
+
+    assert sensor.native_value == 0
+    assert sensor.extra_state_attributes == {"devices": []}
+    write_state.assert_called_once_with()
