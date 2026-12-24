@@ -475,3 +475,35 @@ async def test_telus_identity_read_preserves_provider_url_and_headers(*, first_t
         assert "headers" not in call.kwargs
         assert "use_default_headers" not in call.kwargs
         assert "use_mfa_cookie" not in call.kwargs
+
+
+async def test_only_the_surviving_connection_reports_reconnected() -> None:
+    """A quick second reconnect must not inherit the previous connection's delay."""
+    client = WebSocketClient(MagicMock())
+    emitted: list[WebSocketState] = []
+    client._emit_ws_state = lambda state, next_attempt_s=None: emitted.append(state)  # type: ignore[method-assign]
+    release = asyncio.Event()
+
+    async def wait_for_release(delay: int) -> None:
+        assert delay == 5
+        await release.wait()
+
+    # Control only the client's sleep, leaving the test event loop untouched.
+    with patch.object(ws_client, "asyncio", wraps=asyncio) as clock:
+        clock.sleep = wait_for_release
+        client._set_state(WebSocketState.RECONNECTED)
+        await asyncio.sleep(0)
+        client._set_state(WebSocketState.DISCONNECTED)
+        client._set_state(WebSocketState.RECONNECTED)
+        await asyncio.sleep(0)
+        assert emitted == [WebSocketState.DISCONNECTED]
+
+        survivor = client._reconnect_notification
+        assert survivor is not None
+        release.set()
+        await survivor
+        await asyncio.sleep(0)
+
+    assert emitted == [WebSocketState.DISCONNECTED, WebSocketState.RECONNECTED]
+    assert not client._background_tasks
+    assert client._reconnect_notification is None

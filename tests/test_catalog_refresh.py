@@ -357,6 +357,62 @@ async def test_pending_reconcile_survives_failed_fetch():
     assert refresh.await_count == 2
 
 
+@pytest.mark.asyncio
+async def test_slow_idle_catalog_cannot_undo_newer_active_motion() -> None:
+    """A reconciliation and a periodic poll can overlap on the same account."""
+    bridge = FakeBridge()
+    catalog = DeviceCatalogController(bridge)  # type: ignore[arg-type]
+    sensors = SensorController(bridge, catalog)  # type: ignore[arg-type]
+    bridge.window = {"state": SensorState.IDLE.value, "deviceType": 2}
+    await catalog.initialize([SYSTEM_ID])
+    await sensors.initialize()
+    await _settle()
+    assert sensors[SENSOR_ID].attributes.state == SensorState.IDLE
+    captured = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_read(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        snapshot = await bridge._get(*args, **kwargs)
+        if not captured.is_set():
+            captured.set()
+            await release.wait()
+        return snapshot
+
+    bridge.get.side_effect = delayed_read
+    older = asyncio.create_task(catalog._refresh())
+    await asyncio.wait_for(captured.wait(), timeout=2)
+    bridge.window["state"] = SensorState.ACTIVE.value
+    newer = asyncio.create_task(catalog._refresh())
+    await _settle()
+    release.set()
+    await asyncio.wait_for(asyncio.gather(older, newer), timeout=2)
+    await _settle()
+    assert sensors[SENSOR_ID].attributes.state == SensorState.ACTIVE
+    bridge.window["state"] = SensorState.IDLE.value
+    await catalog._refresh()
+    await _settle()
+    assert sensors[SENSOR_ID].attributes.state == SensorState.IDLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receiver", [AsyncMock, MagicMock])
+async def test_catalog_waits_for_sensor_updates_and_reports_failure(receiver: type[MagicMock] | type[AsyncMock]) -> None:
+    """A child failure must reach the refresh caller without starving other consumers."""
+    bridge = FakeBridge()
+    catalog = DeviceCatalogController(bridge)  # type: ignore[arg-type]
+    await catalog.initialize([SYSTEM_ID])
+    sensor_type = catalog._included_resources[0].type
+    failed = receiver(side_effect=ValueError("synthetic failure"))
+    healthy = AsyncMock()
+    catalog._api_data_receivers[sensor_type] = [failed, healthy]
+    with pytest.raises(ValueError, match="synthetic failure"):
+        await catalog._refresh()
+    healthy.assert_awaited_once()
+    catalog._api_data_receivers[sensor_type] = [healthy]
+    await asyncio.wait_for(catalog._refresh(), timeout=2)
+    assert healthy.await_count == 2
+
+
 def test_temperature_inventory_excludes_values_and_identifiers():
     """Only expose the presence of recognized temperature fields."""
     catalog = DeviceCatalogController(FakeBridge())

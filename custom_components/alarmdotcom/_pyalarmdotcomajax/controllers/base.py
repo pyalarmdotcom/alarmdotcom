@@ -338,7 +338,14 @@ class BaseController(ABC, Generic[AdcResourceT]):
             else:
                 self._included_resources = response.included or []
 
-            # Send included resources to downstream controllers.
+            # Do not finish a catalog poll while its sensor or partition updates
+            # are still pending. Let every receiver run even if one fails.
+            async def deliver(receiver: Callable[..., Awaitable | None], resources: list[Resource]) -> None:
+                update = receiver(resources, fetch_started=fetch_started)
+                if update is not None:
+                    await update
+
+            updates: list[Awaitable[None]] = []
             for resource_type, callbacks in self._api_data_receivers.items():
                 included_resources = [
                     included_resource
@@ -346,13 +353,13 @@ class BaseController(ABC, Generic[AdcResourceT]):
                     if included_resource.type == resource_type
                 ]
                 if response.included is not None:
-                    for callback in callbacks:
-                        if iscoroutinefunction(callback):
-                            task = asyncio.create_task(callback(included_resources, fetch_started=fetch_started))
-                            self._background_tasks.add(task)
-                            task.add_done_callback(self._background_tasks.discard)
-                        else:
-                            callback(included_resources, fetch_started=fetch_started)
+                    updates.extend(deliver(callback, included_resources) for callback in callbacks)
+
+            if updates:
+                results = await asyncio.gather(*updates, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
 
             # Return normalized response data for current resource type.
             pre_fetched = [*(response.data if isinstance(response.data, list) else [response.data])]

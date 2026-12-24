@@ -405,11 +405,12 @@ class AdcBatterySummarySensor(SensorEntity):
 
     @callback
     def _event_handler(self, message: pyadc.EventBrokerMessage) -> None:
-        """Recompute and push state on any resource add/update - mirrors AdcEntity.event_handler."""
+        """Refresh the summary when a resource is added, updated, or removed."""
 
         if message.topic in (
             pyadc.EventBrokerTopic.RESOURCE_ADDED,
             pyadc.EventBrokerTopic.RESOURCE_UPDATED,
+            pyadc.EventBrokerTopic.RESOURCE_DELETED,
         ):
             self._recompute(message)
             self.async_write_ha_state()

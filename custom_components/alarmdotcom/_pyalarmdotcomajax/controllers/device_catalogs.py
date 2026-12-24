@@ -1,6 +1,8 @@
 """Alarm.com controller for systems."""
 
+import asyncio
 import logging
+from typing import Any
 
 from _pyalarmdotcomajax.controllers.base import BaseController
 from _pyalarmdotcomajax.models.base import ResourceType
@@ -15,6 +17,18 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
     resource_type = ResourceType.DEVICE_CATALOG
     _resource_class = DeviceCatalog
     _requires_target_ids = True
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._catalog_refresh_lock = asyncio.Lock()
+
+    async def _refresh(self, *args: Any, **kwargs: Any) -> None:
+        """Keep periodic, reconciliation and reconnect requests in order per catalog."""
+        # The hub lock covers periodic polls only. Other callers can otherwise
+        # publish a slow older response after a newer one, even without any
+        # intervening WebSocket event. Keep every request, including retries.
+        async with self._catalog_refresh_lock:
+            await super()._refresh(*args, **kwargs)
 
     def temperature_inventory(self) -> dict[str, dict[str, int]]:
         """Count possible standalone sensors and known field names without values or IDs."""
