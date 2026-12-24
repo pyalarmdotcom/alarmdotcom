@@ -134,6 +134,7 @@ class WebSocketClient:
 
         self._event_queue: asyncio.Queue = asyncio.Queue()
         self._background_tasks: list[asyncio.Task] = []
+        self._reconnect_notification: asyncio.Task[None] | None = None
 
         self._last_session_refresh: datetime | None = None
         self._session_refresh_interval_ms: int | None = None
@@ -569,17 +570,20 @@ class WebSocketClient:
         async def emit_state_after_delay(delay: int) -> None:
             """Non-blocking function that emits state after a delay."""
             await asyncio.sleep(delay)
-            if self._state == WebSocketState.CONNECTED:
-                self._emit_ws_state(WebSocketState.RECONNECTED, None)
-            else:
-                log.debug("Skipping reconnect emit. No longer connected.")
+            self._reconnect_notification = None
+            self._emit_ws_state(WebSocketState.RECONNECTED, None)
 
         if self._state != state:
+            # A replacement connection must survive its own five-second delay.
+            if self._reconnect_notification is not None:
+                self._reconnect_notification.cancel()
+                self._reconnect_notification = None
+
             self._state = WebSocketState.CONNECTED if state == WebSocketState.RECONNECTED else state
 
             if state == WebSocketState.RECONNECTED:
                 # Only emit reconnects after 5 second delay. This prevents downstream reconnect events from
                 # triggering if the Alarm.com server connects, then immediately drops the connection.
-                self._background_tasks.append(asyncio.create_task(emit_state_after_delay(5)))
+                self._reconnect_notification = asyncio.create_task(emit_state_after_delay(5))
             else:
                 self._emit_ws_state(state, reconnect_wait)

@@ -259,6 +259,35 @@ async def test_the_websocket_keeps_reconnecting_past_25_failures(monkeypatch: py
         await reader
 
 
+async def test_only_the_surviving_connection_reports_reconnected() -> None:
+    """A quick second reconnect must not inherit the previous connection's delay."""
+    client = WebSocketClient(MagicMock())
+    emitted: list[WebSocketState] = []
+    client._emit_ws_state = lambda state, next_attempt_s=None: emitted.append(state)  # type: ignore[method-assign]
+    release = asyncio.Event()
+
+    async def wait_for_release(delay: int) -> None:
+        assert delay == 5
+        await release.wait()
+
+    # Control only the client's sleep, leaving the test event loop untouched.
+    with patch.object(ws_client, "asyncio", wraps=asyncio) as clock:
+        clock.sleep = wait_for_release
+        client._set_state(WebSocketState.RECONNECTED)
+        await asyncio.sleep(0)
+        client._set_state(WebSocketState.DISCONNECTED)
+        client._set_state(WebSocketState.RECONNECTED)
+        await asyncio.sleep(0)
+        assert emitted == [WebSocketState.DISCONNECTED]
+
+        release.set()
+        await asyncio.sleep(0)
+
+    assert emitted == [WebSocketState.DISCONNECTED, WebSocketState.RECONNECTED]
+    assert not client._background_tasks
+    assert client._reconnect_notification is None
+
+
 @pytest.mark.parametrize("stage", ["token fetch", "handshake"])
 async def test_a_stalled_rotation_takes_the_reconnect_path(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stage: str
@@ -305,7 +334,9 @@ async def test_a_stalled_rotation_takes_the_reconnect_path(
     reader.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await reader
-    pending = list(client._background_tasks)  # the delayed RECONNECTED emit
+    pending = list(client._background_tasks)
+    if client._reconnect_notification is not None:
+        pending.append(client._reconnect_notification)
     client.stop()
     await asyncio.gather(*pending, return_exceptions=True)
 
