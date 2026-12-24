@@ -157,7 +157,12 @@ async def test_ha_bridge_disables_client_ping_and_preserves_server_pong(hass):
     with patch("custom_components.alarmdotcom.hub.timed_websocket_connect", return_value=context) as connect, patch("custom_components.alarmdotcom.hub.async_create_clientsession", return_value=socket_session) as create:
         async with bridge.ws_connect(URL) as response:
             assert response == "socket"
-    connect.assert_called_once_with(socket_session, URL, heartbeat=None, autoping=True, origin="https://www.alarm.com")
+    agent = bridge.build_request_headers()["headers"]["User-Agent"]
+    assert agent.startswith("ha-alarmdotcom/")
+    connect.assert_called_once_with(
+        socket_session, URL, heartbeat=None, autoping=True, origin="https://www.alarm.com",
+        headers={"User-Agent": agent},
+    )
     options = create.call_args.kwargs
     assert options["timeout"].connect == 10
     assert options["timeout"].sock_connect == 10

@@ -140,6 +140,10 @@ class WebSocketClient:
         self.last_handshake: datetime | None = None
         self.retry_handshakes = 0
         self.last_close_code: int | None = None
+        self.policy_closures = 0
+        self.handshake_timeouts = 0
+        self.last_failure_stage: str | None = None
+        self.last_failure_type: str | None = None
         self.retry_delay_s: int | None = None
         self.last_device_event: datetime | None = None
         self.device_events = 0
@@ -276,6 +280,7 @@ class WebSocketClient:
             self._set_state(WebSocketState.CONNECTING)
 
             failure_type = "stream closed"
+            handshake_timeout = False
             stage = "token fetch"
             stage_started = time.monotonic()
             token_requested_at = stage_started
@@ -358,6 +363,7 @@ class WebSocketClient:
                 )
             except (TimeoutError, aiohttp.ClientError, ServiceUnavailable, UnexpectedResponse) as err:
                 failure_type = type(err).__name__
+                handshake_timeout = stage == "handshake" and isinstance(err, TimeoutError)
                 # status = 401 (HTTP):                      WebSocket Authentication failure
                 # errno = 104 (Socket errno.ECONNRESET):    Connection reset by peer
                 log.debug(
@@ -378,6 +384,14 @@ class WebSocketClient:
             # hour of an Alarm.com or internet outage) while emitting DISCONNECTED rather than DEAD, so nothing
             # restarted it and Home Assistant kept reporting the integration available with no live updates.
 
+            # The last close code can predate a later failed upgrade.
+            # Record the most recent failure separately without endpoint details.
+            self.last_failure_stage = stage
+            self.last_failure_type = failure_type
+            if failure_type == "policy violation 1008":
+                self.policy_closures += 1
+            if handshake_timeout:
+                self.handshake_timeouts += 1
             reconnect_wait = self._retry_delay(connect_attempts)
             self.retry_delay_s = reconnect_wait
 

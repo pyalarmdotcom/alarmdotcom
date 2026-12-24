@@ -320,6 +320,10 @@ class AdcHealthSensor(SensorEntity):
             self._attr_extra_state_attributes = {} if client is None else {
                 "transport_state": client.state.value,
                 "last_close_code": getattr(client, "last_close_code", None),
+                "last_failure_stage": getattr(client, "last_failure_stage", None),
+                "last_failure_type": getattr(client, "last_failure_type", None),
+                "policy_closures": getattr(client, "policy_closures", None),
+                "handshake_timeouts": getattr(client, "handshake_timeouts", None),
                 "retry_delay_s": getattr(client, "retry_delay_s", None),
                 "stable_reconnections": self.hub.websocket_reconnections,
                 "device_events": client.device_events,

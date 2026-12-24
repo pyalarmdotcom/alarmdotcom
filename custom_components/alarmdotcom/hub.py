@@ -78,6 +78,11 @@ class _HAAlarmBridge(AlarmBridge):
         site = getattr(self, "base_url", None)
         if isinstance(site, str) and site.startswith("https://"):
             kwargs.setdefault("origin", f"https://{urlsplit(site).netloc}")
+        # Keep the integration's client identity consistent with token requests.
+        # Do not copy the portal's AJAX key, referrer or other request headers.
+        if "headers" not in kwargs and not self.telus:
+            request = self.build_request_headers(accept_types=None, use_ajax_key=False)
+            kwargs["headers"] = {"User-Agent": request["headers"]["User-Agent"]}
         # ws_connect(timeout=...) controls WebSocket close/receive behavior,
         # not HTTP connect/read deadlines. Isolate the HTTP budget in a borrowed-
         # connector session; never mutate the shared REST session's timeout.
