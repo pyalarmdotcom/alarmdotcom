@@ -46,7 +46,8 @@ class TestPanelReads(IsolatedAsyncioTestCase):
         second = self.controller._command_checks["p"]
         self.controller.cancel_state_rechecks()
         await asyncio.gather(first, second, return_exceptions=True)
-        assert first.cancelled() and second.cancelled()
+        assert first.cancelled()
+        assert second.cancelled()
         assert not self.controller._command_checks
 
 
