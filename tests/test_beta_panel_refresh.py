@@ -13,7 +13,10 @@ from custom_components.alarmdotcom.entity import available_fn
 
 
 class TestPanelReads(IsolatedAsyncioTestCase):
+    """Exercise the bounded partition checks."""
+
     def setUp(self):
+        """Create a controller without network access."""
         self.panel = SimpleNamespace(attributes=SimpleNamespace(state=PartitionState.DISARMED))
         self.controller = object.__new__(PartitionController)
         self.controller._command_checks = {}
@@ -23,36 +26,42 @@ class TestPanelReads(IsolatedAsyncioTestCase):
         self.controller._request_reconcile = Mock()
 
     async def test_bounded(self):
+        """Stop after five requests without changing state."""
         with patch.object(asyncio, "sleep", new_callable=AsyncMock):
             await self.controller._check_command("p", PartitionState.ARMED_STAY)
-        self.assertEqual(self.controller._request_reconcile.call_count, 5)
-        self.assertEqual(self.panel.attributes.state, PartitionState.DISARMED)
+        assert self.controller._request_reconcile.call_count == 5
+        assert self.panel.attributes.state == PartitionState.DISARMED
 
     async def test_confirmed(self):
+        """Skip reads when the state already matches."""
         with patch.object(asyncio, "sleep", new_callable=AsyncMock):
             await self.controller._check_command("p", PartitionState.DISARMED)
         self.controller._request_reconcile.assert_not_called()
 
     async def test_replacement_and_close(self):
+        """Cancel obsolete and outstanding checks."""
         self.controller._schedule_command_checks("p", PartitionState.ARMED_STAY)
         first = self.controller._command_checks["p"]
         self.controller._schedule_command_checks("p", PartitionState.DISARMED)
         second = self.controller._command_checks["p"]
         self.controller.cancel_state_rechecks()
         await asyncio.gather(first, second, return_exceptions=True)
-        self.assertTrue(first.cancelled() and second.cancelled())
-        self.assertFalse(self.controller._command_checks)
+        assert first.cancelled() and second.cancelled()
+        assert not self.controller._command_checks
 
 
 class TestFreeze(TestCase):
+    """Check freeze-zone availability."""
+
     def test_unknown_is_not_normal(self):
+        """Preserve missing readings and respect loading."""
         attrs = SimpleNamespace(loading=False, state=SensorState.UNKNOWN, device_type=SensorSubtype.FREEZE_SENSOR)
         devices = {"z": SimpleNamespace(attributes=attrs)}
         hub = SimpleNamespace(available=True, api=SimpleNamespace(managed_devices=devices, sensors=devices))
-        self.assertTrue(available_fn(hub, "z"))
-        self.assertIsNone(is_on_fn(hub, "z"))
+        assert available_fn(hub, "z")
+        assert is_on_fn(hub, "z") is None
         attrs.loading = True
-        self.assertFalse(available_fn(hub, "z"))
+        assert not available_fn(hub, "z")
         attrs.loading = False
         attrs.device_type = SensorSubtype.CONTACT_SENSOR
-        self.assertFalse(available_fn(hub, "z"))
+        assert not available_fn(hub, "z")
