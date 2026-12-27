@@ -390,6 +390,12 @@ class WebSocketClient:
             self.last_failure_type = failure_type
             if failure_type == "policy violation 1008":
                 self.policy_closures += 1
+                closed_at = time.monotonic()
+                log.debug(
+                    "WebSocket 1008 after %.1fs connected, %.1fs since token request",
+                    closed_at - stage_started,
+                    closed_at - token_requested_at,
+                )
             if handshake_timeout:
                 self.handshake_timeouts += 1
             reconnect_wait = self._retry_delay(connect_attempts)
