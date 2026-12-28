@@ -30,6 +30,32 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
         async with self._catalog_refresh_lock:
             await super()._refresh(*args, **kwargs)
 
+    def environmental_inventory(self) -> dict[str, dict[str, int]]:
+        """Count environmental field coverage without exposing device identifiers or readings."""
+        inventory: dict[str, dict[str, int]] = {}
+        groups = {
+            "devices/thermostat": "thermostats",
+            "devices/water-sensor": "water_sensors",
+            "devices/remote-temperature-sensor": "remote_temperature_sensors",
+            "devices/commercial-temperature-sensor": "commercial_temperature_sensors",
+        }
+        for item in self._included_resources:
+            attrs = item.attributes or {}
+            group = groups.get(item.type)
+            if item.type == "devices/sensor" and attrs.get("device_type") in (8, "8"):
+                group = "freeze_sensors"
+            if group is None:
+                continue
+            counts = inventory.setdefault(group, {"count": 0})
+            counts["count"] += 1
+            for key in ("state", "open_closed_status", "is_monitoring_enabled", "is_malfunctioning",
+                        "battery_level_classification", "battery_level_null", "ambient_temp", "humidity_level", "supports_humidity"):
+                if attrs.get(key) is not None:
+                    counts[key] = counts.get(key, 0) + 1
+            if attrs.get("state") in (None, 0, "0"):
+                counts["missing_or_zero_state"] = counts.get("missing_or_zero_state", 0) + 1
+        return inventory
+
     def temperature_inventory(self) -> dict[str, dict[str, int]]:
         """Count possible standalone sensors and known field names without values or IDs."""
         inventory: dict[str, dict[str, int]] = {}

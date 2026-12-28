@@ -133,6 +133,9 @@ class AlarmHub:
         self._reconnect_attempts: int = 0
         self._reconnect_task: asyncio.Task | None = None
         self._refresh_lock = asyncio.Lock()
+        self.fallback_requests = 0
+        self._fallback_timer: asyncio.TimerHandle | None = None
+        self._fallback_enabled = False
         self._last_refresh_auth_reconnect: float | None = None
 
     async def login(self) -> bool:
@@ -212,6 +215,7 @@ class AlarmHub:
             )
         )
 
+        self._fallback_enabled = full_state_interval_minutes == 5
         self.close_jobs.append(self.config_entry.add_update_listener(_update_listener))
 
         self._reconnect_attempts = 0
@@ -260,6 +264,20 @@ class AlarmHub:
                 pyadc.EventBrokerMessage(topic=pyadc.EventBrokerTopic.CONNECTION_EVENT)
             )
 
+    @callback
+    def _fallback_read(self) -> None:
+        """Ask for one coalesced catalog read halfway between healthy five-minute polls."""
+        self._fallback_timer = None
+        if not self._fallback_enabled or self._refresh_lock.locked() or not self.available:
+            return
+        client = self.api.ws_controller
+        if client is None or client.state != pyadc.WebSocketState.WAITING:
+            return
+        if self.api.last_refresh_errors or client.retry_delay_s is None or client.retry_delay_s < 60:
+            return
+        self.api.request_reconcile("prolonged websocket outage")
+        self.fallback_requests += 1
+
     async def _async_refresh_state(self, _now: datetime | None = None) -> None:
         """Periodically poll full state as a safety net against missed websocket events."""
         try:
@@ -271,7 +289,14 @@ class AlarmHub:
             # WebSocket reconnects, so it actually re-fetches and re-publishes state every time
             # this runs instead of being a silent no-op.
             async with self._refresh_lock:
+                if getattr(self, "_fallback_timer", None) is not None:
+                    self._fallback_timer.cancel()
+                    self._fallback_timer = None
+                started = time.monotonic()
                 await self.api.refresh_all_resources()
+                if (getattr(self, "_fallback_enabled", False) and self.api.last_refresh_errors == 0
+                        and time.monotonic() - started < 60):
+                    self._fallback_timer = asyncio.get_running_loop().call_later(150, self._fallback_read)
                 self._refresh_auth_failed = False
                 self._update_availability()
         except pyadc.NotAuthorized as err:
@@ -397,6 +422,10 @@ class AlarmHub:
 
     async def close(self) -> bool:
         """Close the hub and unload platforms."""
+        self._fallback_enabled = False
+        if getattr(self, "_fallback_timer", None) is not None:
+            self._fallback_timer.cancel()
+            self._fallback_timer = None
         # Cancel any in-progress reconnect
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()

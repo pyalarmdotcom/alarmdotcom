@@ -316,6 +316,7 @@ class AdcHealthSensor(SensorEntity):
         """Sample the local bridge during the Home Assistant polling cycle."""
         self._attr_native_value = self._read(self.hub)
         if self._read is websocket_status:
+            reconciled = getattr(self.hub.api, "last_successful_reconcile", None)
             client = self.hub.api.ws_controller
             self._attr_extra_state_attributes = {} if client is None else {
                 "transport_state": client.state.value,
@@ -326,6 +327,12 @@ class AdcHealthSensor(SensorEntity):
                 "handshake_timeouts": getattr(client, "handshake_timeouts", None),
                 "retry_delay_s": getattr(client, "retry_delay_s", None),
                 "stable_reconnections": self.hub.websocket_reconnections,
+                "last_1008_stream_s": getattr(client, "last_1008_stream_s", None),
+                "last_1008_token_request_age_s": getattr(client, "last_1008_token_request_age_s", None),
+                "stale_context_discards": getattr(client, "stale_context_discards", 0),
+                "last_successful_reconcile": reconciled.isoformat() if isinstance(reconciled, datetime) else None,
+                "fallback_requests": getattr(self.hub, "fallback_requests", 0),
+                "reconcile_failures": getattr(self.hub.api, "reconcile_failures", 0),
                 "device_events": client.device_events,
                 "last_device_event": client.last_device_event.isoformat() if client.last_device_event else None,
             }

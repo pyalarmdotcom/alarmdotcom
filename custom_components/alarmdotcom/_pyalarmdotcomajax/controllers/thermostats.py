@@ -58,6 +58,7 @@ class ThermostatController(BaseController[Thermostat]):
             ResourcePropertyChangeType.AmbientTemperature,
             ResourcePropertyChangeType.HeatSetPoint,
             ResourcePropertyChangeType.CoolSetPoint,
+            ResourcePropertyChangeType.UNKNOWN,
         ],
     )
 
@@ -194,7 +195,15 @@ class ThermostatController(BaseController[Thermostat]):
         self._request_reconcile("thermostat command")
 
     async def _handle_event(self, adc_resource: "AdcResourceT", message: BaseWSMessage) -> "AdcResourceT":
-        """Handle light-specific WebSocket events."""
+        """Handle thermostat updates without guessing undocumented property units."""
+        if isinstance(message, PropertyChangeWSMessage) and message.subtype == ResourcePropertyChangeType.UNKNOWN:
+            # Some accounts send unmapped property numbers. Read current
+            # catalog values (including humidity) instead of decoding guesses.
+            now = time.monotonic()
+            if now >= getattr(self, "_next_unknown_property_read", 0.0):
+                self._next_unknown_property_read = now + 60
+                self._request_reconcile("unmapped thermostat property")
+            return adc_resource
 
         updated_data: dict[str, Any] = {}
 

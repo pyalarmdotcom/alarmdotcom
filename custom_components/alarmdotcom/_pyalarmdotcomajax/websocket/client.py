@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn
 import aiohttp
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBrokerMessage, EventBrokerTopic
 from _pyalarmdotcomajax.exceptions import (
+    AuthenticationException,
     AuthenticationFailed,
     NotInitialized,
     OtpRequired,
@@ -135,12 +136,16 @@ class WebSocketClient:
 
         self._token: str | None = None
         self._ws_endpoint: str | None = None
+        self._token_request_serial = 0
 
         self._state = WebSocketState.DISCONNECTED
         self.last_handshake: datetime | None = None
         self.retry_handshakes = 0
         self.last_close_code: int | None = None
         self.policy_closures = 0
+        self.last_1008_stream_s: float | None = None
+        self.last_1008_token_request_age_s: float | None = None
+        self.stale_context_discards = 0
         self.handshake_timeouts = 0
         self.last_failure_stage: str | None = None
         self.last_failure_type: str | None = None
@@ -288,6 +293,8 @@ class WebSocketClient:
                 async with asyncio.timeout(WS_TOKEN_FETCH_TIMEOUT_S):
                     await self._authenticate()
                 self._check_run(generation)
+                token_serial = self._token_request_serial
+                login_generation = getattr(self._bridge, "_login_generation", None)
 
                 log.info("[EVENT READER] Connecting to Alarm.com WebSocket endpoint...")
 
@@ -301,7 +308,7 @@ class WebSocketClient:
                     websocket = await connection.enter_async_context(
                         self._bridge.ws_connect(socket_url)
                     )
-                    self._check_run(generation)
+                    self._check_token_context(generation, token_serial, login_generation)
                     stage = "event stream"
                     stage_started = time.monotonic()
                     self._set_state(
@@ -332,7 +339,8 @@ class WebSocketClient:
                         # Clear availability before awaiting the close handshake.
                         if generation == self._run_generation:
                             # Count only time spent reading, never a slow close handshake.
-                            if time.monotonic() - stage_started >= STABLE_CONNECTION_S:
+                            stream_ended = time.monotonic()
+                            if stream_ended - stage_started >= STABLE_CONNECTION_S:
                                 connect_attempts = 1
                             self._set_state(WebSocketState.CONNECTING if planned_refresh else WebSocketState.DISCONNECTED)
 
@@ -390,7 +398,10 @@ class WebSocketClient:
             self.last_failure_type = failure_type
             if failure_type == "policy violation 1008":
                 self.policy_closures += 1
-                closed_at = time.monotonic()
+                # Exclude time spent closing the transport.
+                closed_at = stream_ended
+                self.last_1008_stream_s = round(closed_at - stage_started, 2)
+                self.last_1008_token_request_age_s = round(closed_at - token_requested_at, 2)
                 log.debug(
                     "WebSocket 1008 after %.1fs connected, %.1fs since token request",
                     closed_at - stage_started,
@@ -612,26 +623,53 @@ class WebSocketClient:
         except (ValueError, TypeError):
             raise UnexpectedResponse("Invalid WebSocket connection metadata.") from None
 
+    def _check_token_request(self, generation: int, request_serial: int) -> None:
+        """Ignore results from stopped runs or superseded requests."""
+        self._check_run(generation)
+        if request_serial != self._token_request_serial:
+            self.stale_context_discards += 1
+            raise UnexpectedResponse("WebSocket token request was superseded.")
+
+    def _check_token_context(self, generation: int, request_serial: int, login_generation: object) -> None:
+        """Fence a successful token response or upgrade against account replacement."""
+        self._check_token_request(generation, request_serial)
+        login_lock = getattr(self._bridge, "_login_lock", None)
+        if (login_generation != getattr(self._bridge, "_login_generation", None)
+                or (login_lock is not None and login_lock.locked() is True)):
+            self.stale_context_discards += 1
+            # Only this request owns these fields; never erase a newer pair.
+            self._token = None
+            self._ws_endpoint = None
+            raise SessionExpired("Account session changed during WebSocket token retrieval.")
+
     async def _authenticate(self) -> None:
         """Get authentication token for websocket endpoint."""
 
         log.info("Getting WebSocket token.")
         generation = self._run_generation
+        self._token_request_serial += 1
+        request_serial = self._token_request_serial
+        login_generation = getattr(self._bridge, "_login_generation", None)
 
         self._token = None
         self._ws_endpoint = None
 
         try:
             response = await self._bridge.get(path="websockets/token", id=None, mini_response=True)
-        except AuthenticationFailed:
-            # _bridge.get autorepairs when logged out, so we should re-raise AuthenticationFailed.
-            log.debug("Primary session expired. Bailing on getting new token.")
-            raise
-        except (ServiceUnavailable, UnexpectedResponse):
-            log.debug("Failed to connect to Alarm.com when authenticating. Try again later.")
+        except (AuthenticationException, ServiceUnavailable, UnexpectedResponse, SessionExpired,
+                aiohttp.ClientError, TimeoutError) as err:
+            # Failure belongs to its initiating request/context too. An old MFA
+            # challenge must not override a newer authenticated token response.
+            self._check_token_request(generation, request_serial)
+            # This request may itself have attempted login repair. Its current
+            # MFA/error must propagate even though that advanced the login epoch.
+            if isinstance(err, AuthenticationFailed):
+                log.debug("Primary session expired. Bailing on getting new token.")
+            elif isinstance(err, (ServiceUnavailable, UnexpectedResponse)):
+                log.debug("Failed to connect to Alarm.com when authenticating. Try again later.")
             raise
 
-        self._check_run(generation)
+        self._check_token_context(generation, request_serial, login_generation)
         metadata = getattr(response, "metadata", None)
         endpoint = metadata.get("endpoint") if isinstance(metadata, dict) else None
         token = getattr(response, "value", None)

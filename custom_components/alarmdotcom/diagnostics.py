@@ -188,6 +188,11 @@ def _connection_health(hub: AlarmHub) -> dict[str, Any]:
     inventory = hub.api.device_catalogs.temperature_inventory()
     if isinstance(inventory, dict):
         health["temperature_inventory"] = inventory
+    field_counts = getattr(hub.api.device_catalogs, "environmental_inventory", None)
+    if callable(field_counts):
+        coverage = field_counts()
+        if isinstance(coverage, dict):
+            health["environmental_inventory"] = coverage
     # Raw frames can contain access details and camera storage paths in a
     # query string. Keep only the fields needed to trace event delivery.
     controller = getattr(hub.api, "ws_controller", None)

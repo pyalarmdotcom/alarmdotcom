@@ -286,6 +286,7 @@ class AlarmBridge:
         self.last_refresh_errors = 0
         self.has_completed_refresh = False
         self.reconcile_failures = 0
+        self.last_successful_reconcile: datetime | None = None
         self._ws_controller = WebSocketClient(self)
 
         # Meta Resource Controllers
@@ -763,6 +764,7 @@ class AlarmBridge:
 
             try:
                 await self._device_catalogs._refresh()  # noqa: SLF001
+                self.last_successful_reconcile = datetime.now(UTC)
             except Exception as err:
                 # Do not log response bodies or account identifiers.
                 self.reconcile_failures += 1
