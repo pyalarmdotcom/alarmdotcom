@@ -289,8 +289,8 @@ class AlarmHub:
             # WebSocket reconnects, so it actually re-fetches and re-publishes state every time
             # this runs instead of being a silent no-op.
             async with self._refresh_lock:
-                if getattr(self, "_fallback_timer", None) is not None:
-                    self._fallback_timer.cancel()
+                if (timer := getattr(self, "_fallback_timer", None)) is not None:
+                    timer.cancel()
                     self._fallback_timer = None
                 started = time.monotonic()
                 await self.api.refresh_all_resources()
@@ -423,8 +423,8 @@ class AlarmHub:
     async def close(self) -> bool:
         """Close the hub and unload platforms."""
         self._fallback_enabled = False
-        if getattr(self, "_fallback_timer", None) is not None:
-            self._fallback_timer.cancel()
+        if (timer := getattr(self, "_fallback_timer", None)) is not None:
+            timer.cancel()
             self._fallback_timer = None
         # Cancel any in-progress reconnect
         if self._reconnect_task and not self._reconnect_task.done():
