@@ -143,8 +143,8 @@ def _policy_category(reason: object) -> str:
     }.get(reason.strip().casefold(), "other")
 
 
-async def _frames_with_close(websocket: aiohttp.ClientWebSocketResponse) -> AsyncIterator[aiohttp.WSMessage]:
-    """aiohttp's async iterator suppresses the CLOSE frame, including its reason."""
+async def _frames_with_close(websocket: aiohttp.ClientWebSocketResponse | AsyncIterator[aiohttp.WSMessage]) -> AsyncIterator[aiohttp.WSMessage]:
+    """Aiohttp's async iterator suppresses the CLOSE frame, including its reason."""
     if not isinstance(websocket, aiohttp.ClientWebSocketResponse):
         async for message in websocket:
             yield message
