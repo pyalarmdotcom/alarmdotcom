@@ -431,11 +431,14 @@ class BaseController(ABC, Generic[AdcResourceT]):
         """
         return False
 
-    def _request_reconcile(self, reason: str) -> None:
+    def _request_reconcile(self, reason: str, *, delay_s: float | None = None) -> None:
         """Ask the bridge to re-fetch device state shortly, so an assumed or possibly missed state gets checked."""
 
         if (request := getattr(self._bridge, "request_reconcile", None)) is not None:
-            request(reason)
+            if delay_s is None:
+                request(reason)
+            else:
+                request(reason, delay_s=delay_s)
 
     #############################
     # WEBSOCKET UPDATE HANDLERS #

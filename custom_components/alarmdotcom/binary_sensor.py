@@ -406,6 +406,8 @@ def _conditions_for_resource(
     ]
 
 SYSTEM_TROUBLE_SENSORS: list[tuple[pyadc.trouble_condition.TroubleConditionType, str]] = [
+    (pyadc.trouble_condition.TroubleConditionType.PanelFreezeAlarm, "Panel Freeze Alarm Reported"),
+    (pyadc.trouble_condition.TroubleConditionType.FreezeSensorTrouble, "Freeze Sensor Trouble"),
     (pyadc.trouble_condition.TroubleConditionType.ACFailure, "AC Failure"),
     (pyadc.trouble_condition.TroubleConditionType.SensorLowBattery, "Sensor Low Battery"),
     (pyadc.trouble_condition.TroubleConditionType.PanelLowBattery, "Panel Low Battery"),

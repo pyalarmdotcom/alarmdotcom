@@ -52,6 +52,18 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
                         "battery_level_classification", "battery_level_null", "ambient_temp", "humidity_level", "supports_humidity"):
                 if attrs.get(key) is not None:
                     counts[key] = counts.get(key, 0) + 1
+            if group == "freeze_sensors":
+                for field in ("is_monitoring_enabled", "is_malfunctioning"):
+                    flag = attrs.get(field)
+                    if isinstance(flag, bool):
+                        bucket = f"{field}_{str(flag).lower()}"
+                        counts[bucket] = counts.get(bucket, 0) + 1
+                status = attrs.get("open_closed_status")
+                if type(status) is int and 0 <= status <= 4:
+                    bucket = f"open_closed_status_{status}"
+                    counts[bucket] = counts.get(bucket, 0) + 1
+                if attrs.get("state") in (0, "0"):
+                    counts["zero_state"] = counts.get("zero_state", 0) + 1
             if attrs.get("state") in (None, 0, "0"):
                 counts["missing_or_zero_state"] = counts.get("missing_or_zero_state", 0) + 1
         return inventory

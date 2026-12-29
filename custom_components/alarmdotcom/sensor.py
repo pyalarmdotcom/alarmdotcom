@@ -323,6 +323,8 @@ class AdcHealthSensor(SensorEntity):
                 "last_close_code": getattr(client, "last_close_code", None),
                 "last_failure_stage": getattr(client, "last_failure_stage", None),
                 "last_failure_type": getattr(client, "last_failure_type", None),
+                "last_1008_category": getattr(client, "last_1008_category", None),
+                "last_1008_text_frames": getattr(client, "last_1008_text_frames", None),
                 "policy_closures": getattr(client, "policy_closures", None),
                 "handshake_timeouts": getattr(client, "handshake_timeouts", None),
                 "retry_delay_s": getattr(client, "retry_delay_s", None),

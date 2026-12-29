@@ -866,6 +866,9 @@ class AlarmCameraSession:
                 "proxyUrl": top_attrs.get("proxyUrl"),
                 "iceServers": ice_servers,
             }
+            timeout = top_attrs.get("proxyStreamTimeoutTime")
+            if type(timeout) is int and 0 < timeout <= 900:
+                config["proxyStreamTimeoutTime"] = timeout
             _LOGGER.debug(
                 "Found Janus proxy WebRTC config for camera %s (streamId=%s)",
                 camera_id,

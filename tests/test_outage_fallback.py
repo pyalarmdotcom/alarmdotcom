@@ -7,9 +7,13 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import aiohttp
 import pytest
 from _pyalarmdotcomajax.controllers.device_catalogs import DeviceCatalogController
 from _pyalarmdotcomajax.controllers.thermostats import ThermostatController
+from _pyalarmdotcomajax.websocket.client import WebSocketClient, _policy_category
+from custom_components.alarmdotcom.alarm_control_panel import panel_available, state_fn
+from custom_components.alarmdotcom.binary_sensor import SYSTEM_TROUBLE_SENSORS
 from _pyalarmdotcomajax.websocket.messages import PropertyChangeWSMessage, ResourcePropertyChangeType
 
 from custom_components.alarmdotcom.hub import AlarmHub, pyadc
@@ -49,7 +53,10 @@ def test_environmental_inventory():
         SimpleNamespace(type="devices/thermostat", attributes={"humidity_level": 37, "name": "private"}),
     ])
     assert DeviceCatalogController.environmental_inventory(controller) == {
-        "freeze_sensors": {"count": 1, "state": 1, "is_monitoring_enabled": 1, "missing_or_zero_state": 1},
+        "freeze_sensors": {
+            "count": 1, "state": 1, "is_monitoring_enabled": 1, "missing_or_zero_state": 1,
+            "is_monitoring_enabled_false": 1, "zero_state": 1,
+        },
         "thermostats": {"count": 1, "humidity_level": 1, "missing_or_zero_state": 1},
         "water_sensors": {"count": 1, "missing_or_zero_state": 1},
     }
@@ -95,3 +102,48 @@ async def test_poll_replaces_pending_read_and_stops_on_error():
         assert hub._fallback_timer is None
     finally:
         timer.cancel()
+
+
+@pytest.mark.parametrize(
+    ("reason", "label"),
+    [("Rejected Token", "token_rejected"), ("", "empty"), ("unknown private-text", "other"), (None, "empty")],
+)
+def test_policy_privacy(reason, label):
+    """Never expose server-provided close text."""
+    assert _policy_category(reason) == label
+
+
+@pytest.mark.asyncio
+async def test_close_frame_before_iterator_discards_it():
+    """Observe only a bounded label from the terminal frame."""
+    client = WebSocketClient(Mock())
+    socket = Mock(spec=aiohttp.ClientWebSocketResponse)
+    socket.receive.side_effect = [
+        SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data="{}"),
+        SimpleNamespace(type=aiohttp.WSMsgType.CLOSE, data=1008, extra="invalid token"),
+    ]
+    await client._read_messages(socket)
+    assert client._close_category == "token_invalid"
+    assert client._text_frames == 1
+    assert client._event_queue.qsize() == 1
+
+
+def test_panel_conflict_preserves_unknown():
+    """Only a live, non-malfunctioning conflict can be shown as an unknown reading."""
+    attrs = SimpleNamespace(state_conflict=True, loading=False, is_malfunctioning=False)
+    devices = {"p": SimpleNamespace(attributes=attrs)}
+    hub = SimpleNamespace(available=True, api=SimpleNamespace(managed_devices=devices, partitions=devices))
+    assert panel_available(hub, "p")
+    assert state_fn(hub, "p") is None
+    attrs.loading = True
+    assert not panel_available(hub, "p")
+    attrs.loading = False
+    hub.available = False
+    assert not panel_available(hub, "p")
+
+
+def test_freeze_reports_are_distinct():
+    """Do not equate a panel freeze alarm with a sensor service issue."""
+    names = {kind.value: name for kind, name in SYSTEM_TROUBLE_SENSORS}
+    assert names[5] == "Panel Freeze Alarm Reported"
+    assert names[67] == "Freeze Sensor Trouble"

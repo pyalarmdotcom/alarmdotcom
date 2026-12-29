@@ -392,12 +392,17 @@ class PartitionController(BaseController[Partition]):
     async def _check_command(self, resource_id: str, target: PartitionState) -> None:
         """Request debounced catalog reads only. Never replay a command or infer success."""
         try:
-            for delay in (1, 6, 12, 20, 26):
+            # First read at about one second including debounce. Later reads
+            # retain the normal shared debounce and cover a typical exit delay.
+            for index, delay in enumerate((0.5, 4.5, 10, 15, 35)):
                 await asyncio.sleep(delay)
                 partition = self.get(resource_id)
                 if partition is None or partition.attributes.state == target:
                     return
-                self._request_reconcile("partition command follow-up")
+                if index == 0:
+                    self._request_reconcile("partition command follow-up", delay_s=0.5)
+                else:
+                    self._request_reconcile("partition command follow-up")
         finally:
             if self._command_checks.get(resource_id) is asyncio.current_task():
                 self._command_checks.pop(resource_id, None)

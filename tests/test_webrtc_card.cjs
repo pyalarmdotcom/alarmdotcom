@@ -1072,3 +1072,32 @@ for (const transport of ["legacy", "janus"]) {
     });
   }
 }
+
+for (const [hint, expected] of [[360, 360], [undefined, 180], [-5, 180], [901, 180], ["181", 180]]) {
+  test("Janus honors bounded provider lifetime " + String(hint), async () => {
+    const { card, context, clock, timers } = loadCard();
+    const sent = [], events = [];
+    context.RTCPeerConnection = class { close() {} };
+    context.WebSocket = { OPEN: 1 };
+    context.console = { debug: (...args) => events.push(JSON.stringify(args)) };
+    const socket = { readyState: 1, send(data) { sent.push(JSON.parse(data)); }, close() {} };
+    card._openJanusWebSocket = async () => socket;
+    card._startJanusKeepalive = () => 123;
+    card.querySelector = () => ({});
+    card.renderPlaceholder = () => {};
+    card.config = { entity: "camera.example", debug: true };
+    await card._startJanus({ janusToken: "private-token", proxyUrl: "private-media", proxyStreamTimeoutTime: hint });
+    for (const id of [41, 42]) {
+      await socket.onmessage({ data: JSON.stringify({ janus: "success", data: { id } }) });
+    }
+    assert.equal(sent.at(-1).body.timeout_seconds, expected);
+    assert.equal(sent.at(-1).body.max_timeout_seconds, 900);
+    clock.now += 185000;
+    await socket.onmessage({ data: JSON.stringify({ janus: "timeout", reason: "private-error" }) });
+    assert.equal(card.ws, null);
+    assert.equal(timers.size, 1);
+    assert.match(events.join(" "), /janus_proxy_end/);
+    assert.match(events.join(" "), /185000/);
+    assert.doesNotMatch(events.join(" "), /private-/);
+  });
+}

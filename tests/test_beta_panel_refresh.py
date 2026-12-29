@@ -30,6 +30,9 @@ class TestPanelReads(IsolatedAsyncioTestCase):
         with patch.object(asyncio, "sleep", new_callable=AsyncMock):
             await self.controller._check_command("p", PartitionState.ARMED_STAY)
         assert self.controller._request_reconcile.call_count == 5
+        calls = self.controller._request_reconcile.call_args_list
+        assert calls[0].kwargs == {"delay_s": 0.5}
+        assert all(not call.kwargs for call in calls[1:])
         assert self.panel.attributes.state == PartitionState.DISARMED
 
     async def test_confirmed(self):

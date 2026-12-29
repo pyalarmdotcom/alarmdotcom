@@ -1,3 +1,3 @@
 """Package version."""
 
-__version__ = "2026.12.28b0"
+__version__ = "2026.12.29b0"

@@ -7,6 +7,7 @@ import logging
 import random
 import time
 from collections import deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -127,6 +128,34 @@ class SupportedResourceEvents:
     property_changes: list[ResourcePropertyChangeType | ALL_TOKEN_T] = field(default_factory=list)
 
 
+def _policy_category(reason: object) -> str:
+    """Return only fixed labels. Never retain provider text in diagnostics."""
+    if not isinstance(reason, str) or not reason.strip():
+        return "empty"
+    return {
+        "rejected token": "token_rejected",
+        "invalid token": "token_invalid",
+        "token expired": "token_expired",
+        "expired token": "token_expired",
+        "unauthorized": "unauthorized",
+        "forbidden": "forbidden",
+        "policy violation": "generic_policy",
+    }.get(reason.strip().casefold(), "other")
+
+
+async def _frames_with_close(websocket: aiohttp.ClientWebSocketResponse) -> AsyncIterator[aiohttp.WSMessage]:
+    """aiohttp's async iterator suppresses the CLOSE frame, including its reason."""
+    if not isinstance(websocket, aiohttp.ClientWebSocketResponse):
+        async for message in websocket:
+            yield message
+        return
+    while True:
+        message = await websocket.receive()
+        yield message
+        if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
+            return
+
+
 class WebSocketClient:
     """Control WebSocket connection and distribute messages."""
 
@@ -143,6 +172,10 @@ class WebSocketClient:
         self.retry_handshakes = 0
         self.last_close_code: int | None = None
         self.policy_closures = 0
+        self.last_1008_category: str | None = None
+        self.last_1008_text_frames: int | None = None
+        self._close_category = "unobserved"
+        self._text_frames = 0
         self.last_1008_stream_s: float | None = None
         self.last_1008_token_request_age_s: float | None = None
         self.stale_context_discards = 0
@@ -309,6 +342,8 @@ class WebSocketClient:
                         self._bridge.ws_connect(socket_url)
                     )
                     self._check_token_context(generation, token_serial, login_generation)
+                    self._close_category = "unobserved"
+                    self._text_frames = 0
                     stage = "event stream"
                     stage_started = time.monotonic()
                     self._set_state(
@@ -398,6 +433,8 @@ class WebSocketClient:
             self.last_failure_type = failure_type
             if failure_type == "policy violation 1008":
                 self.policy_closures += 1
+                self.last_1008_category = self._close_category
+                self.last_1008_text_frames = self._text_frames
                 # Exclude time spent closing the transport.
                 closed_at = stream_ended
                 self.last_1008_stream_s = round(closed_at - stage_started, 2)
@@ -435,10 +472,12 @@ class WebSocketClient:
     async def _read_messages(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
         """Read and retain WebSocket events until disconnected or rotated."""
         generation = self._run_generation
-        async for msg in websocket:
+        async for msg in _frames_with_close(websocket):
             self._check_run(generation)
             if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
                 code = int(msg.data) if isinstance(msg.data, int) and not isinstance(msg.data, bool) else None
+                if code == 1008:
+                    self._close_category = _policy_category(getattr(msg, "extra", None))
                 log.info("[EVENT READER] WebSocket closed (code=%s).", code)
                 break
             if msg.type == aiohttp.WSMsgType.ERROR:
@@ -447,6 +486,7 @@ class WebSocketClient:
             if msg.type != aiohttp.WSMsgType.TEXT:
                 log.debug("[EVENT READER] Non-text WebSocket frame (type=%s).", int(msg.type))
                 continue
+            self._text_frames += 1
             self._event_queue.put_nowait(msg.data)
             self._event_history.append(msg.data)
 

@@ -74,13 +74,14 @@ class AlarmWebRTCCard extends HTMLElement {
   }
 
   _diagnostic(event, fields = {}) {
-    if (!this.config?.debug || !["media_sample", "media_stall", "ice_state", "ice_candidate_error", "stats_unavailable"].includes(event)) return;
+    if (!this.config?.debug || !["janus_proxy_create", "janus_proxy_end", "media_sample", "media_stall", "ice_state", "ice_candidate_error", "stats_unavailable"].includes(event)) return;
     // Explicit schema: never pass stats records, candidates, errors or arbitrary
     // strings to the console. Candidate IDs/addresses and credentials stay local.
     const safe = { event };
     if (Number.isSafeInteger(this._diagnosticCard) && this._diagnosticCard > 0) safe.card = this._diagnosticCard;
     if (Number.isSafeInteger(this._streamGeneration) && this._streamGeneration >= 0) safe.stream = this._streamGeneration;
     const enums = {
+      proxy_end: ["hangup", "timeout", "detached", "error", "plugin_error", "socket_closed"],
       ice_state: ["new", "checking", "connected", "completed", "disconnected", "failed", "closed"],
       connection_state: ["new", "connecting", "connected", "disconnected", "failed", "closed"],
       local_candidate: ["host", "srflx", "prflx", "relay"],
@@ -92,7 +93,7 @@ class AlarmWebRTCCard extends HTMLElement {
     for (const [key, values] of Object.entries(enums)) {
       if (key in fields) safe[key] = values.includes(fields[key]) ? fields[key] : "unknown";
     }
-    for (const key of ["bytes_received_delta", "frames_received_delta", "frames_decoded_delta", "packets_lost_delta", "stalled_ms", "sample_interval_ms", "error_code"]) {
+    for (const key of ["proxy_timeout_s", "proxy_age_ms", "bytes_received_delta", "frames_received_delta", "frames_decoded_delta", "packets_lost_delta", "stalled_ms", "sample_interval_ms", "error_code"]) {
       const value = fields[key];
       if (!Number.isSafeInteger(value) || value < 0) continue;
       if (key === "error_code" && (value < 300 || value > 799)) continue;
@@ -1033,6 +1034,19 @@ class AlarmWebRTCCard extends HTMLElement {
     // Always create the mountpoint for proxy streams — the Janus stream ID is dynamic per session.
     const needsCreate = !!(config.proxyUrl);
     let mountpointCreated = false;
+    // The provider sets the lifetime of the proxy stream separately from
+    // the Janus signaling session. Do not extend it with playback commands.
+    const hint = config.proxyStreamTimeoutTime;
+    const timeoutSeconds = Number.isInteger(hint) && hint > 0 && hint <= 900 ? hint : 180;
+    let proxyStarted = null;
+    const reportEnd = (reason) => {
+      if (proxyStarted === null || generation !== this._streamGeneration) return;
+      this._diagnostic("janus_proxy_end", {
+        proxy_end: reason, proxy_timeout_s: timeoutSeconds,
+        proxy_age_ms: Math.round(performance.now() - proxyStarted),
+      });
+      proxyStarted = null;
+    };
 
     const send = (msg) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1085,7 +1099,9 @@ class AlarmWebRTCCard extends HTMLElement {
         if (needsCreate) {
           // Step 1: create the mountpoint so Janus pulls the stream from the camera.
           // The response will contain the assigned stream ID which we then use to watch.
-          this._log("Janus creating proxy mountpoint", config.proxyUrl);
+          this._log("Janus creating proxy mountpoint");
+          proxyStarted = performance.now();
+          this._diagnostic("janus_proxy_create", { proxy_timeout_s: timeoutSeconds });
           send({
             janus: "message",
             session_id: sessionId,
@@ -1101,7 +1117,7 @@ class AlarmWebRTCCard extends HTMLElement {
               videoport: 0,
               videopt: 126,
               videortpmap: "H264/90000",
-              timeout_seconds: 180,
+              timeout_seconds: timeoutSeconds,
               max_timeout_seconds: 900,
             },
           });
@@ -1153,6 +1169,7 @@ class AlarmWebRTCCard extends HTMLElement {
       if (msg.janus === "event") {
         const pluginData = msg.plugindata?.data;
         if (pluginData?.error) {
+          reportEnd("plugin_error");
           this._log("Janus plugin error", pluginData.error_code, pluginData.error);
           this._teardownStream(false);
           this._scheduleRetry("Janus plugin error");
@@ -1208,7 +1225,15 @@ class AlarmWebRTCCard extends HTMLElement {
         return;
       }
 
+      if (msg.janus === "timeout") {
+        reportEnd("timeout");
+        this._teardownStream(false);
+        this._scheduleRetry("Janus session timeout");
+        return;
+      }
+
       if (msg.janus === "hangup") {
+        reportEnd("hangup");
         this._log("Janus hangup", msg);
         this._teardownStream(false);
         this._scheduleRetry("Janus hangup");
@@ -1216,6 +1241,7 @@ class AlarmWebRTCCard extends HTMLElement {
       }
 
       if (msg.janus === "detached") {
+        reportEnd("detached");
         this._log("Janus detached", msg);
         this._teardownStream(false);
         this._scheduleRetry("Janus detached");
@@ -1223,6 +1249,7 @@ class AlarmWebRTCCard extends HTMLElement {
       }
 
       if (msg.janus === "error") {
+        reportEnd("error");
         this._log("Janus error", msg);
         this._teardownStream(false);
         this._scheduleRetry("Janus error");
@@ -1243,6 +1270,7 @@ class AlarmWebRTCCard extends HTMLElement {
     };
 
     ws.onclose = () => {
+      reportEnd("socket_closed");
       if (generation !== this._streamGeneration || this.ws !== ws) return;
       // Janus sessions require a live control transport/keepalive or an explicit
       // reclaim. Retaining orphaned RTP without either is not session recovery.
