@@ -66,6 +66,7 @@ class AlarmWebRTCCard extends HTMLElement {
     this._diagnosticCard = ++AlarmWebRTCCard._diagnosticSerial;
     this._diagnosticStats = new WeakMap();
     this._diagnosticPending = new WeakSet();
+    this._keepViewRenewal = false;
   }
 
   _log(...args) {
@@ -296,7 +297,7 @@ class AlarmWebRTCCard extends HTMLElement {
 
     if (shouldStartFresh) {
       this._log("Valid config present, starting fresh stream");
-      this.renderVideo();
+      if (!this.querySelector?.("video")) this.renderVideo();
       this.startStream(config);
       return;
     }
@@ -450,7 +451,32 @@ class AlarmWebRTCCard extends HTMLElement {
       this._scheduleRetry("Credential request failed");
     });
 
-    this.renderPlaceholder("Refreshing session...");
+    if (!this._keepViewRenewal) this.renderPlaceholder("Refreshing session...");
+  }
+
+  _renewConnectedJanus(reason) {
+    // APK live view stays up until a real disconnect or the 15-minute relay
+    // lifetime. A web proxy timeout is a session replacement, not a card reset.
+    if (!this._connected || !this.querySelector?.("video")) {
+      this._scheduleRetry(reason);
+      return;
+    }
+    if (this._retryTimer || !this.isConnected) return;
+
+    const now = Date.now();
+    this._retryWindow = this._retryWindow.filter((at) => now - at < 10 * 60 * 1000);
+    if (this._retryCount >= this._maxRetries || this._retryWindow.length >= 10) {
+      this._keepViewRenewal = false;
+      this._teardownStream(false);
+      this._scheduleRetry(reason);
+      return;
+    }
+
+    this._retryCount += 1;
+    this._retryWindow.push(now);
+    this._keepViewRenewal = true;
+    this._teardownStream(false, true);
+    this._requestTokens(reason);
   }
 
   _retainAdvancingMedia(ws, pc, generation) {
@@ -475,7 +501,7 @@ class AlarmWebRTCCard extends HTMLElement {
     return true;
   }
 
-  _teardownStream(resetConfig = true) {
+  _teardownStream(resetConfig = true, keepView = false) {
     // Invalidate old callbacks before closing: a late close must not kill a replacement stream.
     this._streamGeneration += 1;
     this._removeMediaMonitor?.();
@@ -517,16 +543,19 @@ class AlarmWebRTCCard extends HTMLElement {
     }
 
     const video = this.querySelector?.("video");
-    try { video?.pause?.(); } catch { /* Detached media may already be unavailable. */ }
-    try {
-      for (const track of video?.srcObject?.getTracks?.() || []) {
-        try { track.stop(); } catch { /* Continue releasing the other tracks. */ }
-      }
-    } catch { /* Some media shims do not expose tracks. */ }
-    if (video) video.srcObject = null;
+    if (!keepView) {
+      try { video?.pause?.(); } catch { /* Detached media may already be unavailable. */ }
+      try {
+        for (const track of video?.srcObject?.getTracks?.() || []) {
+          try { track.stop(); } catch { /* Continue releasing the other tracks. */ }
+        }
+      } catch { /* Some media shims do not expose tracks. */ }
+      if (video) video.srcObject = null;
+    }
     this._connected = false;
     this._connecting = false;
     this.remoteId = null;
+    if (!keepView) this._keepViewRenewal = false;
 
     if (resetConfig) {
       this._currentConfig = null;
@@ -999,10 +1028,17 @@ class AlarmWebRTCCard extends HTMLElement {
 
     pc.ontrack = (e) => {
       if (generation !== this._streamGeneration) return;
-      if (!video.srcObject) {
-        video.srcObject = e.streams[0];
-        this._markConnected();
+      const stream = e.streams[0];
+      if (this._keepViewRenewal && video.srcObject && video.srcObject !== stream) {
+        try {
+          for (const track of video.srcObject.getTracks?.() || []) {
+            try { track.stop(); } catch { /* Continue releasing the other tracks. */ }
+          }
+        } catch { /* Some media shims do not expose tracks. */ }
       }
+      if (!video.srcObject || this._keepViewRenewal) video.srcObject = stream;
+      this._markConnected();
+      this._keepViewRenewal = false;
       this._log("Janus track received");
       attemptPlay();
     };
@@ -1034,10 +1070,9 @@ class AlarmWebRTCCard extends HTMLElement {
     // Always create the mountpoint for proxy streams — the Janus stream ID is dynamic per session.
     const needsCreate = !!(config.proxyUrl);
     let mountpointCreated = false;
-    // The provider sets the lifetime of the proxy stream separately from
-    // the Janus signaling session. Do not extend it with playback commands.
+    // Prefer explicit camera limits. Request a longer session only without a valid hint.
     const hint = config.proxyStreamTimeoutTime;
-    const timeoutSeconds = Number.isInteger(hint) && hint > 0 && hint <= 900 ? hint : 180;
+    const timeoutSeconds = Number.isInteger(hint) && hint > 0 && hint <= 900 ? hint : 900;
     let proxyStarted = null;
     const reportEnd = (reason) => {
       if (proxyStarted === null || generation !== this._streamGeneration) return;
@@ -1227,24 +1262,21 @@ class AlarmWebRTCCard extends HTMLElement {
 
       if (msg.janus === "timeout") {
         reportEnd("timeout");
-        this._teardownStream(false);
-        this._scheduleRetry("Janus session timeout");
+        this._renewConnectedJanus("Janus session timeout");
         return;
       }
 
       if (msg.janus === "hangup") {
         reportEnd("hangup");
         this._log("Janus hangup", msg);
-        this._teardownStream(false);
-        this._scheduleRetry("Janus hangup");
+        this._renewConnectedJanus("Janus hangup");
         return;
       }
 
       if (msg.janus === "detached") {
         reportEnd("detached");
         this._log("Janus detached", msg);
-        this._teardownStream(false);
-        this._scheduleRetry("Janus detached");
+        this._renewConnectedJanus("Janus detached");
         return;
       }
 

@@ -1073,8 +1073,8 @@ for (const transport of ["legacy", "janus"]) {
   }
 }
 
-for (const [hint, expected] of [[360, 360], [undefined, 180], [-5, 180], [901, 180], ["181", 180]]) {
-  test("Janus honors bounded provider lifetime " + String(hint), async () => {
+for (const [hint, expected] of [[360, 360], [undefined, 900], [-5, 900], [901, 900], ["181", 900], [180, 180]]) {
+  test("Janus respects camera limits with a 900s fallback " + String(hint), async () => {
     const { card, context, clock, timers } = loadCard();
     const sent = [], events = [];
     context.RTCPeerConnection = class { close() {} };
@@ -1101,3 +1101,65 @@ for (const [hint, expected] of [[360, 360], [undefined, 180], [-5, 180], [901, 1
     assert.doesNotMatch(events.join(" "), /private-/);
   });
 }
+
+test("connected Janus timeout renews without collapsing the card", async () => {
+  const { card, context } = loadCard();
+  const video = { srcObject: { getTracks: () => [] }, paused: false, play: async () => {} };
+  let requested = 0;
+  let placeholder = 0;
+  context.RTCPeerConnection = class { close() {} };
+  context.WebSocket = { OPEN: 1 };
+  const socket = { readyState: 1, send() {}, close() {} };
+  card._openJanusWebSocket = async () => socket;
+  card._startJanusKeepalive = () => 123;
+  card.querySelector = (sel) => sel === "video" ? video : video;
+  card.renderPlaceholder = () => { placeholder += 1; };
+  card._requestTokens = () => { requested += 1; };
+  card.config = { entity: "camera.example" };
+  await card._startJanus({ janusToken: "private-token", proxyUrl: "private-media" });
+  card._connected = true;
+  await socket.onmessage({ data: JSON.stringify({ janus: "timeout" }) });
+  assert.equal(requested, 1);
+  assert.equal(placeholder, 0);
+  assert.equal(card._keepViewRenewal, true);
+  assert.equal(video.srcObject !== null, true);
+  assert.equal(card._retryCount, 1);
+  assert.equal(card._retryWindow.length, 1);
+});
+
+test("unconnected Janus timeout still uses the bounded reconnect path", async () => {
+  const { card, context, timers } = loadCard();
+  context.RTCPeerConnection = class { close() {} };
+  context.WebSocket = { OPEN: 1 };
+  const socket = { readyState: 1, send() {}, close() {} };
+  card._openJanusWebSocket = async () => socket;
+  card._startJanusKeepalive = () => 123;
+  card.querySelector = () => ({});
+  let placeholder = 0;
+  card.renderPlaceholder = () => { placeholder += 1; };
+  await card._startJanus({ janusToken: "private-token", proxyUrl: "private-media" });
+  await socket.onmessage({ data: JSON.stringify({ janus: "timeout" }) });
+  assert.equal(card._keepViewRenewal, false);
+  assert.equal(card._retryCount, 1);
+  assert.equal(placeholder, 1);
+  assert.equal(timers.size, 1);
+});
+
+test("connected Janus keep-view renewals still honor the rolling retry cap", () => {
+  const { card } = loadCard();
+  const video = { srcObject: { getTracks: () => [] }, paused: false, play: async () => {} };
+  card.querySelector = (sel) => sel === "video" ? video : video;
+  card.renderPlaceholder = () => {};
+  card._requestTokens = () => {};
+  let exhausted = 0;
+  card._showReconnectButton = () => { exhausted += 1; };
+  for (let attempt = 0; attempt < 11; attempt++) {
+    card._retryCount = 0;
+    card._connected = true;
+    card.pc = { close() {} };
+    card.ws = { close() {} };
+    card._renewConnectedJanus("Janus session timeout");
+  }
+  assert.equal(card._retryWindow.length, 10);
+  assert.equal(exhausted, 1);
+});
