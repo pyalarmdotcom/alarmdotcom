@@ -21,6 +21,7 @@ def test_sdp_rejects_injected_fields():
         build_srtp_sdp({"vp": 65535, "vck": key})
 
 
+@pytest.mark.enable_socket
 @pytest.mark.asyncio
 async def test_failed_ffmpeg_start_cleans_relay():
     """Failed executable startup must close the private listening socket."""
@@ -35,6 +36,7 @@ async def test_failed_ffmpeg_start_cleans_relay():
     assert not relay.running
 
 
+@pytest.mark.enable_socket
 @pytest.mark.asyncio
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 async def test_srtp_relay_delivers_decodable_frame():
