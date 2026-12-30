@@ -97,8 +97,8 @@ class TestFreeze(TestCase):
         attrs.open_closed_status = 0
         assert is_on_fn(hub, "z") is None
 
-    def test_reporter_payload_stays_unknown_and_exposes_status_label(self):
-        """Keep the reported zero freeze payload unknown and surface the APK status label."""
+    def test_reporter_payload_requires_explicit_ok_label(self):
+        """Require explicit normal provider label and normal flags before clearing a zone."""
         payload = {
             "id": "z1",
             "type": "devices/sensor",
@@ -130,10 +130,20 @@ class TestFreeze(TestCase):
         assert sensor.attributes.state is SensorState.UNKNOWN
         assert sensor.attributes.display_state_text == "OK"
         assert available_fn(hub, sensor.id)
-        assert is_on_fn(hub, sensor.id) is None
+        assert is_on_fn(hub, sensor.id) is False
         assert sensor_extra_attrib_fn(sensor)["display_state_text"] == "OK"
+        sensor.attributes.display_state_text = "Status Unknown"
+        assert is_on_fn(hub, sensor.id) is None
+        sensor.attributes.display_state_text = "OK"
+        sensor.attributes.is_malfunctioning = True
+        assert is_on_fn(hub, sensor.id) is None
+        sensor.attributes.is_malfunctioning = False
+        sensor.attributes.is_monitoring_enabled = True
+        assert is_on_fn(hub, sensor.id) is None
+        sensor.attributes.is_monitoring_enabled = False
         assert not battery_classification_supported_fn(hub, sensor.id)
         assert battery_classification_native_value_fn(hub, sensor.id) is None
         sensor.attributes.battery_level_classification = BatteryLevel.LOW
         assert battery_classification_supported_fn(hub, sensor.id)
         assert battery_classification_native_value_fn(hub, sensor.id) == "Low"
+

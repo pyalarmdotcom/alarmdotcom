@@ -336,6 +336,38 @@ async def test_original_owner_selection_never_guesses(hass, reason):
     setup.assert_not_awaited()
 
 
+
+
+async def test_duplicate_entry_without_hub_gets_repair_after_owner_loads(hass):
+    """Credential-matched duplicates rejected before hub creation still get Repairs."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    owner = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.LOADED,
+        data={"username": "synthetic", "password": "synthetic"},
+    )
+    duplicate = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.SETUP_ERROR,
+        data={"username": "synthetic", "password": "synthetic"},
+    )
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._scan_duplicate_entry_repairs(hass)
+    assert (
+        ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is not None
+    )
+
+
 async def test_shared_duplicate_hub_cannot_be_removed(hass):
     """A service record attached to another entry is never an unused artifact."""
     hass.set_state(CoreState.running)
@@ -476,3 +508,122 @@ async def test_real_repairs_manager_waits_for_confirmation_and_retains_original_
     assert registry.async_get(stale.id) is None
     assert registry.async_get(live.id) is not None
     assert er.async_get(hass).async_get(entity.entity_id) == entity
+
+
+async def test_two_duplicate_entries_without_hubs_get_repairs(hass):
+    """Three integration entries with two SETUP_ERROR duplicates surface two Repairs."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds)
+    dup_a = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds)
+    dup_b = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds)
+    for entry in (owner, dup_a, dup_b):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._scan_duplicate_entry_repairs(hass)
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, f"duplicate_entry_{dup_a.entry_id}") is not None
+    assert issues.async_get_issue(DOMAIN, f"duplicate_entry_{dup_b.entry_id}") is not None
+
+
+async def test_scan_extra_service_hubs_removes_spare_hub(hass):
+    """Drop an unused second Security System device on the loaded entry."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    entry = MockConfigEntry(
+        domain=DOMAIN, state=ConfigEntryState.LOADED, data={"username": "synthetic", "password": "synthetic"}
+    )
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    keeper = registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    spare = registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "legacy-orphan-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, entry, "synthetic-system")
+    await component._scan_extra_service_hubs(hass, entry)
+    assert registry.async_get(keeper.id) is not None
+    assert registry.async_get(spare.id) is None
+
+
+async def test_scan_extra_service_hubs_keeps_hub_with_entities(hass):
+    """Never delete a spare hub that still owns entities."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    entry = MockConfigEntry(
+        domain=DOMAIN, state=ConfigEntryState.LOADED, data={"username": "synthetic", "password": "synthetic"}
+    )
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    _keeper = registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    spare = registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "legacy-orphan-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, "still-here", config_entry=entry, device_id=spare.id
+    )
+    component._claim_system(hass, entry, "synthetic-system")
+    await component._scan_extra_service_hubs(hass, entry)
+    assert registry.async_get(spare.id) is not None
+
+
+
+async def test_scan_extra_service_hubs_preserves_shared_and_customized_hubs(hass):
+    """Unused-looking devices may still have user metadata or another owner."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data={})
+    other = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data={})
+    entry.add_to_hass(hass)
+    other.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    shared = registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "shared")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    registry.async_get_or_create(
+        config_entry_id=other.entry_id,
+        identifiers={(DOMAIN, "shared")},
+    )
+    customized = registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "customized")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    registry.async_update_device(customized.id, name_by_user="Keep me")
+    component._claim_system(hass, entry, "synthetic-system")
+    await component._scan_extra_service_hubs(hass, entry)
+    assert registry.async_get(shared.id) is not None
+    assert registry.async_get(customized.id) is not None

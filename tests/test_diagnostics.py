@@ -73,6 +73,17 @@ def test_recent_events_exclude_raw_camera_metadata(mock_hub_with_camera_resource
     assert _connection_health(hub)["last_events"] == [{"EventType": 210, "DeviceId": 20}]
 
 
+
+
+def test_connection_health_always_includes_environmental_groups(hass, mock_hub_with_camera_resource) -> None:
+    """Downloaded diagnostics must always expose empty environmental inventory groups."""
+    mock_hub_with_camera_resource.api.device_catalogs.environmental_inventory = dict
+    hub = mock_hub_with_camera_resource
+    inventory = _connection_health(hub)["environmental_inventory"]
+    assert inventory["water_sensors"] == {"count": 0}
+    assert inventory["freeze_sensors"] == {"count": 0}
+
+
 async def test_config_entry_diagnostics_redacts_credentials(hass, mock_hub_with_camera_resource) -> None:
     """Username/password in config entry data must never appear unredacted."""
     entry = MockConfigEntry(domain=DOMAIN, unique_id="12345", data=VALID_DATA)
@@ -134,6 +145,7 @@ async def test_config_entry_diagnostics_includes_connection_health(hass, mock_hu
 
     assert result["connection"]["available"] is True
     assert result["connection"]["active_system"]["id"] == "12345"
+    assert result["connection"]["environmental_inventory"]["water_sensors"] == {"count": 0}
 
 
 async def test_device_diagnostics_filters_to_matching_device(hass, mock_hub_with_camera_resource) -> None:
@@ -319,3 +331,4 @@ def test_connection_counters_and_inventory(mock_hub_with_camera_resource):
     assert result["websocket_reconnections"] == 2
     assert result["reconcile_failures"] == 3
     assert result["last_refresh_errors"] == 1
+

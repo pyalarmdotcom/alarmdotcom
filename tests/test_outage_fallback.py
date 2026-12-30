@@ -59,6 +59,8 @@ def test_environmental_inventory():
         },
         "thermostats": {"count": 1, "humidity_level": 1, "missing_or_zero_state": 1},
         "water_sensors": {"count": 1, "missing_or_zero_state": 1},
+        "remote_temperature_sensors": {"count": 0},
+        "commercial_temperature_sensors": {"count": 0},
     }
 
 
@@ -147,3 +149,4 @@ def test_freeze_reports_are_distinct():
     names = {kind.value: name for kind, name in SYSTEM_TROUBLE_SENSORS}
     assert names[5] == "Panel Freeze Alarm Reported"
     assert names[67] == "Freeze Sensor Trouble"
+

@@ -258,6 +258,143 @@ async def _recover_empty_duplicate_entry(hass: HomeAssistant, entry: ConfigEntry
 
     return True
 
+def _owner_system_id(hass: HomeAssistant, owner_entry_id: str) -> str | None:
+    """Return the active system identifier owned by a loaded configuration entry."""
+    return next(
+        (
+            system_id
+            for system_id, entry_id in hass.data.get(DOMAIN + "_system_owners", {}).items()
+            if entry_id == owner_entry_id
+        ),
+        None,
+    )
+
+
+def _interchangeable_duplicate_of(hass: HomeAssistant, entry: ConfigEntry, owner: ConfigEntry) -> bool:
+    """Match the safety gates used by empty duplicate recovery."""
+    return (
+        owner.domain == DOMAIN
+        and owner.state == ConfigEntryState.LOADED
+        and entry.domain == DOMAIN
+        and entry.data == owner.data
+        and entry.options == owner.options
+        and entry.pref_disable_new_entities == owner.pref_disable_new_entities
+        and entry.pref_disable_polling == owner.pref_disable_polling
+        and not entry.subentries
+    )
+
+
+def _infer_duplicate_system_id(
+    hass: HomeAssistant, registry: dr.DeviceRegistry, entry: ConfigEntry
+) -> str | None:
+    """Resolve the system id for a duplicate rejected before its hub device was created."""
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        if device.entry_type != dr.DeviceEntryType.SERVICE or device.model != "Security System":
+            continue
+        ident = next((value for domain, value in device.identifiers if domain == DOMAIN), None)
+        if isinstance(ident, str) and ident:
+            return ident
+    owners = hass.data.get(DOMAIN + "_system_owners", {})
+    matches = [
+        system_id
+        for system_id, owner_entry_id in owners.items()
+        if (owner := hass.config_entries.async_get_entry(owner_entry_id)) is not None
+        and _interchangeable_duplicate_of(hass, entry, owner)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _scan_duplicate_entry_repairs(hass: HomeAssistant) -> None:
+    """Offer Repairs for SETUP_ERROR entries left after duplicate ownership rejection."""
+    if not hass.is_running or not {"automation", "script"} <= hass.config.components:
+        return
+    owners = hass.data.get(DOMAIN + "_system_owners", {})
+    if not owners:
+        return
+    registry = dr.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state != ConfigEntryState.SETUP_ERROR or entry.disabled_by is not None:
+            continue
+        system_id = _infer_duplicate_system_id(hass, registry, entry)
+        if system_id and owners.get(system_id):
+            await _recover_empty_duplicate_entry(hass, entry, system_id)
+
+
+async def _scan_extra_service_hubs(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove spare hub service devices that never received entities on a loaded entry."""
+    if not hass.is_running or not {"automation", "script"} <= hass.config.components:
+        return
+    if entry.state != ConfigEntryState.LOADED or entry.disabled_by is not None:
+        return
+    system_id = _owner_system_id(hass, entry.entry_id)
+    if not system_id:
+        return
+    registry = dr.async_get(hass)
+    entities = er.async_get(hass)
+    hubs = [
+        device
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
+        if device.entry_type == dr.DeviceEntryType.SERVICE and device.model == "Security System"
+    ]
+    if len(hubs) <= 1:
+        return
+    identifier = (DOMAIN, system_id)
+    keepers = [hub for hub in hubs if hub.identifiers == {identifier}]
+    if len(keepers) != 1:
+        return
+    keeper = keepers[0]
+    for hub in hubs:
+        if hub.id == keeper.id:
+            continue
+        if (
+            hub.config_entries != {entry.entry_id}
+            or len(hub.identifiers) != 1
+            or not all(domain == DOMAIN for domain, _ in hub.identifiers)
+            or hub.connections
+            or hub.name_by_user
+            or hub.area_id
+            or hub.labels
+            or hub.disabled_by
+        ):
+            continue
+        if er.async_entries_for_device(entities, hub.id, include_disabled_entities=True):
+            continue
+        if automations_with_device(hass, hub.id) or scripts_with_device(hass, hub.id):
+            continue
+        if any(
+            device.via_device_id == hub.id
+            for config_entry in hass.config_entries.async_entries()
+            for device in dr.async_entries_for_config_entry(registry, config_entry.entry_id)
+        ):
+            continue
+        children = getattr(dr, "async_entries_for_parent_device", None)
+        if children is not None and children(registry, hub.id):
+            continue
+        registry.async_remove_device(hub.id)
+        LOGGER.info("Removed an unused Alarm.com hub device from the loaded entry.")
+
+
+@callback
+def _schedule_duplicate_entry_repair_scan(hass: HomeAssistant) -> None:
+    """Run duplicate-entry repair discovery after registry indexes settle."""
+    if hass.data.get(DOMAIN + "_duplicate_repair_scan_scheduled"):
+        return
+    hass.data[DOMAIN + "_duplicate_repair_scan_scheduled"] = True
+
+    @callback
+    def scan(_event: Event | None = None) -> None:
+        hass.data.pop(DOMAIN + "_duplicate_repair_scan_scheduled", None)
+        hass.async_create_task(_scan_duplicate_entry_repairs(hass))
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if entry.state == ConfigEntryState.LOADED:
+                hass.async_create_task(_scan_extra_service_hubs(hass, entry))
+
+    if hass.is_running:
+        hass.loop.call_soon(scan)
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, scan)
+
+
 @callback
 def _schedule_duplicate_hub_cleanup(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
     """Recheck the complete registry and reference indexes after startup settles."""
@@ -433,6 +570,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     _async_register_services(hass, config_entry, hub, auto_off_manager)
 
     LOGGER.info("%s: Finished initializing Alarmdotcom from config entry.", __name__)
+    _schedule_duplicate_entry_repair_scan(hass)
     return True
 
 
@@ -711,3 +849,4 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
                 hass.services.async_remove(DOMAIN, service)
 
     return unload_success
+

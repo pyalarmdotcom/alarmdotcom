@@ -203,13 +203,21 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool | None:
 
     # Freeze zones can report numeric state 0 while the apps still have a
     # usable open/closed code. Both APKs treat deviceStatus 3 as open and 2 as
-    # the resting code. Zero remains unknown: it is the parser default, not a
-    # safe temperature.
+    # the resting code. A zero status is the parser default, not a measured
+    # temperature. Only an explicit provider OK label with normal flags can
+    # report no active cold alarm for an unmonitored zone.
     if resource.attributes.device_type is pyadc.sensor.SensorSubtype.FREEZE_SENSOR:
         status = resource.attributes.open_closed_status
         if status == 3:
             return True
         if status == 2:
+            return False
+        if (
+            status == 0
+            and getattr(resource.attributes, "is_malfunctioning", None) is False
+            and getattr(resource.attributes, "is_monitoring_enabled", None) is False
+            and str(getattr(resource.attributes, "display_state_text", "")).strip().casefold() == "ok"
+        ):
             return False
     return None
 
@@ -576,3 +584,4 @@ class DeviceTroubleBinarySensorEntity(BinarySensorEntity):
             self._attr_available = self.hub.available
             self._attr_is_on = self._has_active_trouble()
             self.async_write_ha_state()
+
