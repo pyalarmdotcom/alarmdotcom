@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import ipaddress
 import shutil
 import socket
 from unittest.mock import AsyncMock, patch
@@ -14,9 +15,9 @@ from custom_components.alarmdotcom.native_relay import NativeH264Relay, build_sr
 def test_sdp_rejects_injected_fields():
     """Upstream data cannot inject arbitrary SDP lines."""
     key = base64.b64encode(bytes(30)).decode()
-    with pytest.raises(ValueError):
+    with pytest.raises(ipaddress.AddressValueError):
         build_srtp_sdp({"vp": 5004, "vck": key, "vip": "127.0.0.1\na=bad"})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Invalid SRTP port"):
         build_srtp_sdp({"vp": 65535, "vck": key})
 
 
@@ -24,9 +25,11 @@ def test_sdp_rejects_injected_fields():
 async def test_failed_ffmpeg_start_cleans_relay():
     """Failed executable startup must close the private listening socket."""
     relay = NativeH264Relay()
-    with patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=FileNotFoundError)):
-        with pytest.raises(FileNotFoundError):
-            await relay._start(["-i", "synthetic"])
+    with (
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=FileNotFoundError)),
+        pytest.raises(FileNotFoundError),
+    ):
+        await relay._start(["-i", "synthetic"])
     assert relay.url is None
     assert relay._server is None
     assert not relay.running

@@ -1,4 +1,5 @@
-"""Remux mobile native H.264 to a short-lived, private local MPEG-TS feed.
+"""
+Remux mobile native H.264 to a short-lived, private local MPEG-TS feed.
 
 Based on Steve Reid's native relay contribution (PR #247). FFmpeg is a
 publisher, not an RTSP server; serve its output through an owned loopback socket.
@@ -89,16 +90,13 @@ class NativeH264Relay:
             raise
 
     async def _expire(self) -> None:
-        try:
-            # Stop if no consumer connects; cap the total native session lifetime.
-            await asyncio.sleep(30)
-            if self._reader is None:
-                await self.stop()
-                return
-            await asyncio.sleep(870)
+        # Stop if no consumer connects; cap the total native session lifetime.
+        await asyncio.sleep(30)
+        if self._reader is None:
             await self.stop()
-        except asyncio.CancelledError:
-            raise
+            return
+        await asyncio.sleep(870)
+        await self.stop()
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -194,7 +192,7 @@ class NativeH264Relay:
             # No credentials are included in this datagram.
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                    sock.setblocking(False)
+                    sock.setblocking(False)  # noqa: FBT003 - stdlib positional-only API
                     await asyncio.get_running_loop().sock_sendto(
                         sock, b"\x80\xc9\x00\x01\x00\x00\x00\x00",
                         (str(ipaddress.IPv4Address(remote)), int(endpoint.get("vp") or 5004) + 1),

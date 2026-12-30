@@ -22,7 +22,6 @@ from .mobile_video import (
     summarize_live_video_stream,
     webrtc_config_from_mobile,
 )
-
 from .native_relay import NativeH264Relay
 
 URL_BASE = "https://www.alarm.com/"
