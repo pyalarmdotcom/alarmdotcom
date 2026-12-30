@@ -1,7 +1,10 @@
-## Unreleased contributor integration
+## 2026.12.30b2 (beta)
 
 - Adapt @Wheemer’s #249 and #250: explicit provider normal status for unmonitored freeze zones, environmental inventory even when empty, and duplicate repair discovery with registry safety checks.
 - Adapt @Wheemer’s #247 native SRTP/RTSP H.264 relay for explicitly opted-in ADC-VDB105 devices via standard Home Assistant live view. Requires FFmpeg. Synthetic encrypted input and local frame decoding tested; physical SkyBell connectivity still needs validation. The WebRTC card remains WebRTC-only, and explicit offline responses do not launch a mobile session.
+
+
+- [Release notes](release-notes/2026.12.30b2.md)
 
 ## 2026.12.30b1
 
