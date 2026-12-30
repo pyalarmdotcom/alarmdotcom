@@ -612,9 +612,12 @@ async def test_scan_extra_service_hubs_preserves_shared_and_customized_hubs(hass
         entry_type=dr.DeviceEntryType.SERVICE,
         model="Security System",
     )
-    registry.async_get_or_create(
-        config_entry_id=other.entry_id,
-        identifiers={(DOMAIN, "shared")},
+    # Current HA creates distinct records for identical identifiers on separate
+    # entries. Replay a legacy shared record explicitly for compatibility.
+    legacy_shared = SimpleNamespace(
+        id=shared.id, identifiers=shared.identifiers,
+        entry_type=shared.entry_type, model=shared.model,
+        config_entries={entry.entry_id, other.entry_id}, via_device_id=None,
     )
     customized = registry.async_get_or_create(
         config_entry_id=entry.entry_id,
@@ -624,6 +627,15 @@ async def test_scan_extra_service_hubs_preserves_shared_and_customized_hubs(hass
     )
     registry.async_update_device(customized.id, name_by_user="Keep me")
     component._claim_system(hass, entry, "synthetic-system")
-    await component._scan_extra_service_hubs(hass, entry)
+    entries_for_config_entry = dr.async_entries_for_config_entry
+
+    def with_legacy_shared(reg, entry_id):
+        return [
+            legacy_shared if device.id == shared.id else device
+            for device in entries_for_config_entry(reg, entry_id)
+        ]
+
+    with patch.object(dr, "async_entries_for_config_entry", side_effect=with_legacy_shared):
+        await component._scan_extra_service_hubs(hass, entry)
     assert registry.async_get(shared.id) is not None
     assert registry.async_get(customized.id) is not None

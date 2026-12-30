@@ -17,10 +17,13 @@ from yarl import URL
 
 from .mobile_video import (
     MobileVideoClient,
+    first_playable_endpoint,
     first_webrtc_endpoint,
     summarize_live_video_stream,
     webrtc_config_from_mobile,
 )
+
+from .native_relay import NativeH264Relay
 
 URL_BASE = "https://www.alarm.com/"
 API_URL_BASE = URL_BASE + "web/api/"
@@ -282,6 +285,7 @@ class AlarmCameraSession:
         self._mobile_client: MobileVideoClient | None = None
         self._mobile_streams: dict[str, dict] = {}
         self._mobile_retry_after: dict[str, float] = {}
+        self._native_relays: dict[str, NativeH264Relay] = {}
         self._camera_list_cached_at = 0.0
         self.camera_inventory_complete = False
         self._camera_list_failure: CameraInventoryResponseError | None = None
@@ -797,7 +801,7 @@ class AlarmCameraSession:
             return None
         return validated_mjpeg_url(attrs.get("proxyUrl"))
 
-    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd", allow_mobile: bool = False) -> dict | None:
+    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd", allow_mobile: bool = False, allow_native: bool = False) -> dict | None:
         """
         Fetch WebRTC config for a camera.
 
@@ -841,7 +845,7 @@ class AlarmCameraSession:
                 camera_id,
                 summarize_website_stream(body),
             )
-            mobile = await self.get_mobile_stream_info(camera_id) if allow_mobile else None
+            mobile = await self.get_mobile_stream_info(camera_id, **({"allow_native": True} if allow_native else {})) if allow_mobile else None
             if mobile is not None:
                 return mobile
             self.stream_failures[camera_id] = "missing_stream_attributes"
@@ -945,7 +949,7 @@ class AlarmCameraSession:
         if top_attrs.get("errorEnum") in (2, "2"):
             self.stream_failures[camera_id] = "device_not_connected"
             return None
-        mobile = await self.get_mobile_stream_info(camera_id) if allow_mobile else None
+        mobile = await self.get_mobile_stream_info(camera_id, **({"allow_native": True} if allow_native else {})) if allow_mobile else None
         if mobile is not None:
             return mobile
         self.stream_failures[camera_id] = (
@@ -962,7 +966,7 @@ class AlarmCameraSession:
                 return camera.get("isDoorbellCamera") is True
         return True
 
-    async def get_mobile_stream_info(self, camera_id: str) -> dict | None:
+    async def get_mobile_stream_info(self, camera_id: str, *, allow_native: bool = False) -> dict | None:
         """Fetch the APK GetLiveVideoStream source when the website document is empty."""
         if monotonic() < self._mobile_retry_after.get(camera_id, 0):
             return None
@@ -983,7 +987,7 @@ class AlarmCameraSession:
             return None
         self._mobile_streams[camera_id] = {"doorbell": doorbell}
         summary = summarize_live_video_stream(parsed)
-        endpoint = first_webrtc_endpoint(parsed)
+        endpoint = first_playable_endpoint(parsed) if allow_native else first_webrtc_endpoint(parsed)
         if endpoint is None:
             self._mobile_retry_after[camera_id] = monotonic() + 300
             self.stream_failures[camera_id] = "mobile_no_playable_endpoint"
@@ -993,10 +997,37 @@ class AlarmCameraSession:
                 summary,
             )
             return None
-        return webrtc_config_from_mobile(endpoint)
+        if endpoint.get("type") == "webrtc":
+            return webrtc_config_from_mobile(endpoint)
+        relay = NativeH264Relay()
+        try:
+            previous = self._native_relays.pop(camera_id, None)
+            if previous is not None:
+                await previous.stop()
+            if endpoint["type"] == "srtp":
+                await relay.start_srtp(endpoint)
+            else:
+                await relay.start_rtsp(endpoint["rtspurl"])
+        except Exception as err:
+            await relay.stop()
+            await self.stop_mobile_stream(camera_id)
+            self._mobile_retry_after[camera_id] = monotonic() + 300
+            self.stream_failures[camera_id] = "mobile_native_relay_failed"
+            _LOGGER.warning("Mobile native relay failed (%s)", type(err).__name__)
+            return None
+        self._native_relays[camera_id] = relay
+        return {"streamType": "nativeH264"}
+
+    def get_native_stream_url(self, camera_id: str) -> str | None:
+        """Return a private local source, never the provider's URL."""
+        relay = self._native_relays.get(camera_id)
+        return relay.url if relay is not None else None
 
     async def stop_mobile_stream(self, camera_id: str) -> None:
         """Stop a mobile live stream started for this camera."""
+        relay = self._native_relays.pop(camera_id, None)
+        if relay is not None:
+            await relay.stop()
         info = self._mobile_streams.pop(camera_id, None) or {}
         if self._mobile_client is not None and info:
             await self._mobile_client.end_live_stream(

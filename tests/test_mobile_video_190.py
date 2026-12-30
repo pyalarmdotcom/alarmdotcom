@@ -11,6 +11,7 @@ from custom_components.alarmdotcom.const import is_vdb105_camera
 from custom_components.alarmdotcom.mobile_video import (
     MobileVideoClient,
     _trusted_sso_url,
+    first_playable_endpoint,
     first_webrtc_endpoint,
     mobile_device_id,
     parse_live_video_stream,
@@ -327,3 +328,31 @@ async def test_offline_camera_skips_mobile_login():
     session.get_mobile_stream_info = AsyncMock()
     assert await session.get_stream_info("108372547-2048", allow_mobile=True) is None
     session.get_mobile_stream_info.assert_not_called()
+
+def test_native_endpoint_prefers_valid_srtp_in_provider_order():
+    """Preserve native endpoint order without accepting malformed SRTP keys."""
+    parsed = parse_live_video_stream(SRTP_XML)
+    assert first_playable_endpoint(parsed)["type"] == "srtp"
+    assert first_playable_endpoint(parse_live_video_stream(RTSP_XML))["type"] == "rtsp"
+    parsed["endpoints"][0]["vck"] = "invalid"
+    assert first_playable_endpoint(parsed) is None
+
+
+@pytest.mark.asyncio
+async def test_native_stream_source_only_for_selected_doorbell():
+    """Standard HA live view can request the private source only when opted in."""
+    session = MagicMock()
+    session.get_native_stream_url.return_value = None
+    async def fetch(*args, **kwargs):
+        session.get_native_stream_url.return_value = "http://127.0.0.1:54321/private"
+        return {"streamType": "nativeH264"}
+
+    session.get_stream_info = AsyncMock(side_effect=fetch)
+    info = {"id": "vdb-1", "deviceModel": "ADC-VDB105"}
+    camera = AlarmDotComCamera(session, info, "entry", timedelta(minutes=30), mobile_live_view=True)
+    camera.async_write_ha_state = MagicMock()
+    assert await camera.stream_source() == "http://127.0.0.1:54321/private"
+    assert session.get_stream_info.await_args.kwargs["allow_native"] is True
+    assert camera._webrtc_config is None
+    excluded = AlarmDotComCamera(session, info, "entry", timedelta(minutes=30))
+    assert await excluded.stream_source() is None

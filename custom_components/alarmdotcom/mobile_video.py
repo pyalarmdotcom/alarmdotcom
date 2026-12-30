@@ -19,6 +19,8 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from bs4 import BeautifulSoup
 from yarl import URL
 
+from .native_relay import build_srtp_sdp
+
 _LOGGER = logging.getLogger(__name__)
 
 ALARM_MOBILE_HOST = "https://alarm-android-mobile.alarm.com"
@@ -188,6 +190,35 @@ def parse_live_video_stream(xml_text: str) -> dict[str, Any]:
         "token_status": token_status if token_raw else (0 if ok else 3),
         "endpoints": endpoints,
     }
+
+
+def first_playable_endpoint(parsed: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the first APK-ordered endpoint we can attempt to play."""
+    if not parsed.get("ok"):
+        return None
+    for endpoint in parsed.get("endpoints") or []:
+        if not isinstance(endpoint, dict):
+            continue
+        kind = endpoint.get("type")
+        if kind == "webrtc" and all(
+            endpoint.get(key)
+            for key in ("signaling_server_url", "signaling_server_token", "camera_auth_token")
+        ):
+            return endpoint
+        if kind == "srtp":
+            try:
+                build_srtp_sdp(endpoint)
+            except (ValueError, TypeError):
+                continue
+            return endpoint
+        if kind in {"rtsp", "rtsps"} and endpoint.get("rtspurl"):
+            try:
+                parts = urlsplit(endpoint["rtspurl"])
+                if parts.scheme in {"rtsp", "rtsps"} and parts.hostname:
+                    return endpoint
+            except ValueError:
+                continue
+    return None
 
 
 def first_webrtc_endpoint(parsed: dict[str, Any]) -> dict[str, Any] | None:
