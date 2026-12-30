@@ -849,4 +849,3 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
                 hass.services.async_remove(DOMAIN, service)
 
     return unload_success
-

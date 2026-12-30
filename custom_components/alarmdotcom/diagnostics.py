@@ -301,4 +301,3 @@ async def async_get_device_diagnostics(
         },
         TO_REDACT,
     )
-

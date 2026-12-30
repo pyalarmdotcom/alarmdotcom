@@ -146,4 +146,3 @@ class TestFreeze(TestCase):
         sensor.attributes.battery_level_classification = BatteryLevel.LOW
         assert battery_classification_supported_fn(hub, sensor.id)
         assert battery_classification_native_value_fn(hub, sensor.id) == "Low"
-

@@ -149,4 +149,3 @@ def test_freeze_reports_are_distinct():
     names = {kind.value: name for kind, name in SYSTEM_TROUBLE_SENSORS}
     assert names[5] == "Panel Freeze Alarm Reported"
     assert names[67] == "Freeze Sensor Trouble"
-

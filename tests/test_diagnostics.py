@@ -331,4 +331,3 @@ def test_connection_counters_and_inventory(mock_hub_with_camera_resource):
     assert result["websocket_reconnections"] == 2
     assert result["reconcile_failures"] == 3
     assert result["last_refresh_errors"] == 1
-

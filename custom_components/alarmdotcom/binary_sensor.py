@@ -584,4 +584,3 @@ class DeviceTroubleBinarySensorEntity(BinarySensorEntity):
             self._attr_available = self.hub.available
             self._attr_is_on = self._has_active_trouble()
             self.async_write_ha_state()
-

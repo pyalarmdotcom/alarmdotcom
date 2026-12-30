@@ -91,4 +91,3 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
                 if key in (item.attributes or {}):
                     group[key] = group.get(key, 0) + 1
         return inventory
-
