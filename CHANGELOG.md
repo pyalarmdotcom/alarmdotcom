@@ -1,3 +1,8 @@
+## 2026.12.30b0
+
+- Preserve provider event token query fields and distinguish missing freeze-zone states from explicit rest/open status.
+- Request the APK 900-second Janus relay lifetime and reload the bundled camera card with a versioned resource URL.
+
 # Development history and maintenance transition
 
 **November 2026:** The original Alarm.com for Home Assistant integration is being actively revived. This modernization branch starts from the maintained v4 codebase developed by [@ibasebcast](https://github.com/ibasebcast) since March 2026, with the support of original maintainer [@elahd](https://github.com/elahd). We also thank [@uvjustin](https://github.com/uvjustin) for foundational development and all prior contributors.

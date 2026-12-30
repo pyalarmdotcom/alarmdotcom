@@ -34,27 +34,50 @@ async def cleanup(instance, tasks=()):
     await asyncio.sleep(0)
 
 
-async def test_token_query_encoding_preserves_endpoint_path_and_parameters():
-    """Encode opaque tokens like the app URL builder, rather than interpolation."""
+async def test_web_token_fragment_is_appended_raw_and_keeps_endpoint_query():
+    """Keep the web token's embedded query fields, including the APK ver value."""
     instance = client()
-    token = "opaque+token/&?=# %"
+    token = "opaque%2Btoken&ver=A&regionToken=synthetic"
     endpoint = "wss://socket.example.test/events?region=synthetic"
     instance._bridge.get = AsyncMock(return_value=SimpleNamespace(value=token, metadata={"endpoint": endpoint}))
     attempted = []
 
     @contextlib.asynccontextmanager
     async def connect(url):
-        attempted.append(URL(url))
+        attempted.append(url)
         raise asyncio.CancelledError
         yield
 
     instance._bridge.ws_connect = connect
     with pytest.raises(asyncio.CancelledError):
         await instance._event_reader()
-    assert attempted[0].path == "/events"
-    assert attempted[0].query["auth"] == token
-    assert attempted[0].query["region"] == "synthetic"
-    assert attempted[0].query["f"] == "1"
+    parsed = URL(attempted[0])
+    assert attempted[0] == (
+        "wss://socket.example.test/events?region=synthetic&f=1&auth="
+        "opaque%2Btoken&ver=A&regionToken=synthetic"
+    )
+    assert parsed.path == "/events"
+    assert parsed.query["auth"] == "opaque+token"
+    assert parsed.query["ver"] == "A"
+    assert parsed.query["region"] == "synthetic"
+    assert parsed.query["regionToken"] == "synthetic"
+    assert parsed.query["f"] == "1"
+    assert "%26ver%3D" not in attempted[0]
+
+
+@pytest.mark.parametrize("token", ["opaque#token", "opaque token", "opaque\ttoken"])
+async def test_unsafe_raw_token_characters_retry_without_handshake(token, monkeypatch):
+    """Refuse token fragments that would break a raw query append."""
+    instance = client()
+    instance._bridge.get = AsyncMock(side_effect=[
+        SimpleNamespace(value=token, metadata={"endpoint": "wss://socket.example.test"}),
+        asyncio.CancelledError(),
+    ])
+    instance._bridge.ws_connect.side_effect = AssertionError("No handshake expected")
+    monkeypatch.setattr(ws.WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
+    with pytest.raises(asyncio.CancelledError):
+        await instance._event_reader()
+    instance._bridge.ws_connect.assert_not_called()
 
 
 @pytest.mark.parametrize("endpoint", ["not a URL", "file:///private", "wss://[bad", "wss://user:private@socket.example.test", "wss://socket.example.test/#private"])

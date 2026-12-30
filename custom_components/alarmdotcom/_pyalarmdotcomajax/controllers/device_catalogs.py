@@ -64,6 +64,9 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
                     counts[bucket] = counts.get(bucket, 0) + 1
                 if attrs.get("state") in (0, "0"):
                     counts["zero_state"] = counts.get("zero_state", 0) + 1
+                label = attrs.get("display_state_text")
+                if isinstance(label, str) and label.strip():
+                    counts["display_state_text"] = counts.get("display_state_text", 0) + 1
             if attrs.get("state") in (None, 0, "0"):
                 counts["missing_or_zero_state"] = counts.get("missing_or_zero_state", 0) + 1
         return inventory

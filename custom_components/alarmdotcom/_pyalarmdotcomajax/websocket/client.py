@@ -651,17 +651,28 @@ class WebSocketClient:
     #####################
 
     def _socket_url(self) -> str:
-        """Encode opaque query values and preserve the server's endpoint path."""
+        """Append the web token as a raw query fragment and keep the endpoint path."""
         try:
             endpoint = URL(self._ws_endpoint) if isinstance(self._ws_endpoint, str) else None
+            token = self._token
             if (endpoint is None or endpoint.scheme not in {"wss", "ws", "https", "http"}
                     or not endpoint.host or endpoint.user is not None or endpoint.fragment
                     or endpoint.port is None or not 1 <= endpoint.port <= 65535
-                    or not isinstance(self._token, str) or not self._token.strip()):
+                    or not isinstance(token, str) or not token.strip()
+                    or any(ch in token for ch in " \t\r\n#")):
                 raise ValueError
-            return str(endpoint.update_query(f="1", auth=self._token))
         except (ValueError, TypeError):
             raise UnexpectedResponse("Invalid WebSocket connection metadata.") from None
+        # Both APKs put auth and ver on the socket URL. The web token already
+        # arrives percent-escaped and is itself a query fragment with extra
+        # fields. Encoding it hides those fields and the server then closes
+        # the upgraded socket. Keep the historical raw append.
+        base = str(endpoint.with_query(None))
+        if endpoint.path in {"", "/"}:
+            base = f"{base.rstrip('/')}/"
+        query = endpoint.raw_query_string
+        auth = f"f=1&auth={token}"
+        return f"{base}?{query}&{auth}" if query else f"{base}?{auth}"
 
     def _check_token_request(self, generation: int, request_serial: int) -> None:
         """Ignore results from stopped runs or superseded requests."""

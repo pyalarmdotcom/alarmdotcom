@@ -6,10 +6,16 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from _pyalarmdotcomajax.controllers.partitions import PartitionController, PartitionState
-from _pyalarmdotcomajax.models.sensor import SensorState, SensorSubtype
+from _pyalarmdotcomajax.models.base import BatteryLevel
+from _pyalarmdotcomajax.models.jsonapi import Resource
+from _pyalarmdotcomajax.models.sensor import Sensor, SensorState, SensorSubtype
 
-from custom_components.alarmdotcom.binary_sensor import is_on_fn
+from custom_components.alarmdotcom.binary_sensor import is_on_fn, sensor_extra_attrib_fn
 from custom_components.alarmdotcom.entity import available_fn
+from custom_components.alarmdotcom.sensor import (
+    battery_classification_native_value_fn,
+    battery_classification_supported_fn,
+)
 
 
 class TestPanelReads(IsolatedAsyncioTestCase):
@@ -59,7 +65,12 @@ class TestFreeze(TestCase):
 
     def test_unknown_is_not_normal(self):
         """Preserve missing readings and respect loading."""
-        attrs = SimpleNamespace(loading=False, state=SensorState.UNKNOWN, device_type=SensorSubtype.FREEZE_SENSOR)
+        attrs = SimpleNamespace(
+            loading=False,
+            state=SensorState.UNKNOWN,
+            device_type=SensorSubtype.FREEZE_SENSOR,
+            open_closed_status=0,
+        )
         devices = {"z": SimpleNamespace(attributes=attrs)}
         hub = SimpleNamespace(available=True, api=SimpleNamespace(managed_devices=devices, sensors=devices))
         assert available_fn(hub, "z")
@@ -69,3 +80,60 @@ class TestFreeze(TestCase):
         attrs.loading = False
         attrs.device_type = SensorSubtype.CONTACT_SENSOR
         assert not available_fn(hub, "z")
+
+    def test_explicit_open_closed_status_when_state_unknown(self):
+        """Use the APK rest/open codes only when freeze numeric state is unknown."""
+        attrs = SimpleNamespace(
+            loading=False,
+            state=SensorState.UNKNOWN,
+            device_type=SensorSubtype.FREEZE_SENSOR,
+            open_closed_status=2,
+        )
+        devices = {"z": SimpleNamespace(attributes=attrs)}
+        hub = SimpleNamespace(available=True, api=SimpleNamespace(managed_devices=devices, sensors=devices))
+        assert is_on_fn(hub, "z") is False
+        attrs.open_closed_status = 3
+        assert is_on_fn(hub, "z") is True
+        attrs.open_closed_status = 0
+        assert is_on_fn(hub, "z") is None
+
+    def test_reporter_payload_stays_unknown_and_exposes_status_label(self):
+        """Keep the reported zero freeze payload unknown and surface the APK status label."""
+        payload = {
+            "id": "z1",
+            "type": "devices/sensor",
+            "attributes": {
+                "description": "Low Temp",
+                "deviceType": 8,
+                "state": 0,
+                "openClosedStatus": 0,
+                "displayStateText": "OK",
+                "isMonitoringEnabled": False,
+                "isMalfunctioning": False,
+                "hasState": True,
+                "batteryLevelNull": None,
+                "batteryLevelClassification": None,
+                "canBeSaved": False,
+                "canConfirmStateChange": False,
+                "canReceiveCommands": False,
+                "hasPermissionToChangeState": False,
+                "remoteCommandsEnabled": False,
+            },
+        }
+        sensor = Sensor(api_resource=Resource.from_dict(payload))
+        devices = {sensor.id: sensor}
+        hub = SimpleNamespace(
+            available=True,
+            api=SimpleNamespace(managed_devices=devices, sensors=devices, water_sensors={}),
+        )
+        assert sensor.attributes.device_type is SensorSubtype.FREEZE_SENSOR
+        assert sensor.attributes.state is SensorState.UNKNOWN
+        assert sensor.attributes.display_state_text == "OK"
+        assert available_fn(hub, sensor.id)
+        assert is_on_fn(hub, sensor.id) is None
+        assert sensor_extra_attrib_fn(sensor)["display_state_text"] == "OK"
+        assert not battery_classification_supported_fn(hub, sensor.id)
+        assert battery_classification_native_value_fn(hub, sensor.id) is None
+        sensor.attributes.battery_level_classification = BatteryLevel.LOW
+        assert battery_classification_supported_fn(hub, sensor.id)
+        assert battery_classification_native_value_fn(hub, sensor.id) == "Low"

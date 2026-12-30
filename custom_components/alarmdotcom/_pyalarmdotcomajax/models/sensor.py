@@ -80,6 +80,7 @@ class SensorAttributes(BaseManagedDeviceAttributes[SensorState]):
 
     # fmt: off
     open_closed_status: int | None = field(metadata={"description":"This sensor is in an 'Open' or 'Closed' state."}, default=None)
+    display_state_text: str | None = field(metadata={"description": "Provider status label shown by the Alarm.com apps."}, default=None)
     is_bypassed: bool = field(metadata={"description": "This sensor is bypassed."}, default=False)
     is_flex_io: bool = field(metadata={"description": "This sensor is a flex IO sensor."}, default=False)
     is_monitoring_enabled: bool = field(metadata={"description": "The sensor has normal activity monitoring enabled."}, default=False)

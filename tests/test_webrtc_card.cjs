@@ -1073,8 +1073,8 @@ for (const transport of ["legacy", "janus"]) {
   }
 }
 
-for (const [hint, expected] of [[360, 360], [undefined, 900], [-5, 900], [901, 900], ["181", 900], [180, 180]]) {
-  test("Janus respects camera limits with a 900s fallback " + String(hint), async () => {
+for (const hint of [360, undefined, -5, 901, "181", 180]) {
+  test("Janus requests the APK 900s relay lifetime with hint " + String(hint), async () => {
     const { card, context, clock, timers } = loadCard();
     const sent = [], events = [];
     context.RTCPeerConnection = class { close() {} };
@@ -1090,7 +1090,7 @@ for (const [hint, expected] of [[360, 360], [undefined, 900], [-5, 900], [901, 9
     for (const id of [41, 42]) {
       await socket.onmessage({ data: JSON.stringify({ janus: "success", data: { id } }) });
     }
-    assert.equal(sent.at(-1).body.timeout_seconds, expected);
+    assert.equal(sent.at(-1).body.timeout_seconds, 900);
     assert.equal(sent.at(-1).body.max_timeout_seconds, 900);
     clock.now += 185000;
     await socket.onmessage({ data: JSON.stringify({ janus: "timeout", reason: "private-error" }) });

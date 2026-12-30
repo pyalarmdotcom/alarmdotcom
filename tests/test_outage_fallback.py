@@ -47,7 +47,7 @@ def test_environmental_inventory():
     """Count fields including false and zero without disclosing values."""
 
     controller = SimpleNamespace(_included_resources=[
-        SimpleNamespace(type="devices/sensor", attributes={"device_type": 8, "state": 0, "is_monitoring_enabled": False}),
+        SimpleNamespace(type="devices/sensor", attributes={"device_type": 8, "state": 0, "is_monitoring_enabled": False, "display_state_text": "OK"}),
         SimpleNamespace(type="devices/sensor", attributes={"device_type": 1, "state": 1}),
         SimpleNamespace(type="devices/water-sensor", attributes={}),
         SimpleNamespace(type="devices/thermostat", attributes={"humidity_level": 37, "name": "private"}),
@@ -55,7 +55,7 @@ def test_environmental_inventory():
     assert DeviceCatalogController.environmental_inventory(controller) == {
         "freeze_sensors": {
             "count": 1, "state": 1, "is_monitoring_enabled": 1, "missing_or_zero_state": 1,
-            "is_monitoring_enabled_false": 1, "zero_state": 1,
+            "is_monitoring_enabled_false": 1, "zero_state": 1, "display_state_text": 1,
         },
         "thermostats": {"count": 1, "humidity_level": 1, "missing_or_zero_state": 1},
         "water_sensors": {"count": 1, "missing_or_zero_state": 1},

@@ -119,9 +119,51 @@ async def test_concurrent_entries_register_camera_card_once(
     assert results == [True, True]
     http.async_register_static_paths.assert_awaited_once()
     resources.async_create_item.assert_awaited_once_with(
-        {"url": "/alarmdotcom/alarm-webrtc-card.js", "res_type": "module"}
+        {"url": f"/alarmdotcom/alarm-webrtc-card.js?v={pyadc.__version__}", "res_type": "module"}
     )
     assert mock_hub.initialize.await_count == 2
+
+
+async def test_existing_camera_card_resource_is_versioned(
+    hass: HomeAssistant, mock_hub: MagicMock, mock_camera_session: MagicMock
+) -> None:
+    """An existing unversioned card resource is updated so the new card loads."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="12345", data=VALID_DATA)
+    entry.add_to_hass(hass)
+    http = MagicMock()
+    http.async_register_static_paths = AsyncMock()
+    resources = MagicMock()
+    resources.async_load = AsyncMock()
+    resources.async_items.return_value = [
+        {"id": "card-1", "url": "/alarmdotcom/alarm-webrtc-card.js", "res_type": "module"}
+    ]
+    resources.async_create_item = AsyncMock()
+    resources.async_update_item = AsyncMock()
+
+    with (
+        patch.object(hass, "http", http),
+        patch.dict(hass.data, {"lovelace": MagicMock(resources=resources)}),
+        patch("custom_components.alarmdotcom.async_register_webrtc"),
+        patch("custom_components.alarmdotcom.ActivityFeedTracker"),
+        patch("custom_components.alarmdotcom.AlarmHub", return_value=mock_hub),
+        patch(
+            "custom_components.alarmdotcom.AlarmCameraSession.from_alarm_bridge",
+            return_value=mock_camera_session,
+        ),
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_forward_entry_setups",
+            return_value=True,
+        ),
+    ):
+        result = await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert result is True
+    resources.async_create_item.assert_not_called()
+    resources.async_update_item.assert_awaited_once_with(
+        "card-1",
+        {"url": f"/alarmdotcom/alarm-webrtc-card.js?v={pyadc.__version__}", "res_type": "module"},
+    )
 
 
 async def test_camera_card_registration_failure_can_retry(

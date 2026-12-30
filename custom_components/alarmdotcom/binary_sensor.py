@@ -200,6 +200,17 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool | None:
         return True
     if resource.attributes.state in (state.CLOSED, state.IDLE, state.DRY, state.FULL, state.OK):
         return False
+
+    # Freeze zones can report numeric state 0 while the apps still have a
+    # usable open/closed code. Both APKs treat deviceStatus 3 as open and 2 as
+    # the resting code. Zero remains unknown: it is the parser default, not a
+    # safe temperature.
+    if resource.attributes.device_type is pyadc.sensor.SensorSubtype.FREEZE_SENSOR:
+        status = resource.attributes.open_closed_status
+        if status == 3:
+            return True
+        if status == 2:
+            return False
     return None
 
 @callback
@@ -316,7 +327,11 @@ def sensor_extra_attrib_fn(device: pyadc.base.AdcDeviceResource) -> dict[str, st
     (see #14) -- surfacing it directly on the entity avoids that step.
     """
 
-    return {"resource_id": device.id}
+    attributes = {"resource_id": device.id}
+    label = getattr(device.attributes, "display_state_text", None)
+    if isinstance(label, str) and label.strip():
+        attributes["display_state_text"] = label.strip()
+    return attributes
 
 ENTITY_DESCRIPTIONS: list[AdcEntityDescription] = [
     AdcBinarySensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
@@ -372,6 +387,9 @@ class AdcBinarySensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], Binary
         if isinstance(message, pyadc.ResourceEventMessage):
             self._attr_is_on = self.entity_description.is_on_fn(self.hub, self.resource_id)
             self._attr_device_class = self.entity_description.device_class_fn(self.hub, self.resource_id)
+            device = self.hub.api.managed_devices.get(self.resource_id)
+            if device is not None:
+                self._attr_extra_state_attributes = self.entity_description.extra_attrib_fn(device)
 
 @callback
 def _resource_id_from_trouble_condition(hub: AlarmHub, condition: pyadc.trouble_condition.TroubleCondition) -> str | None:
