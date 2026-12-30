@@ -69,6 +69,14 @@ class DeviceCatalogController(BaseController[DeviceCatalog]):
                     counts["display_state_text"] = counts.get("display_state_text", 0) + 1
             if attrs.get("state") in (None, 0, "0"):
                 counts["missing_or_zero_state"] = counts.get("missing_or_zero_state", 0) + 1
+        for key in (
+            "freeze_sensors",
+            "water_sensors",
+            "thermostats",
+            "remote_temperature_sensors",
+            "commercial_temperature_sensors",
+        ):
+            inventory.setdefault(key, {"count": 0})
         return inventory
 
     def temperature_inventory(self) -> dict[str, dict[str, int]]:

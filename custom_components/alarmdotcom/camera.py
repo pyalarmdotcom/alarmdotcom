@@ -126,6 +126,8 @@ class AlarmDotComCamera(Camera):
         self._preferred_transport = preferred_transport
         self._mobile_eligible = is_vdb105_camera(info)
         self._mobile_live_view = self._mobile_eligible and mobile_live_view
+        if self._mobile_live_view:
+            self._attr_supported_features |= CameraEntityFeature.STREAM
         self._on_demand = on_demand
 
         self._attr_unique_id = f"{entry_id}_camera_{self._id}"
@@ -190,7 +192,7 @@ class AlarmDotComCamera(Camera):
         _LOGGER.debug("Refreshing WebRTC tokens for camera %s", self._id)
         await self._fetch_stream_info()
 
-    async def _fetch_stream_info(self, *, viewer: bool = False) -> None:
+    async def _fetch_stream_info(self, *, viewer: bool = False, native: bool = False) -> None:
         """Fetch stream info from Alarm.com with one auth retry."""
         if self._fetch_lock.locked():
             _LOGGER.debug(
@@ -203,10 +205,11 @@ class AlarmDotComCamera(Camera):
             return
 
         async with self._fetch_lock:
+            native_options: dict[str, Any] = {"allow_native": True} if native and viewer and self._mobile_live_view else {}
             stream_generation = self._stream_generation
             try:
                 login_generation = self._session.session_generation
-                config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport, allow_mobile=viewer and self._mobile_live_view)
+                config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport, allow_mobile=viewer and self._mobile_live_view, **native_options)
 
             except aiohttp.ClientResponseError as err:
                 if stream_generation != self._stream_generation:
@@ -236,7 +239,7 @@ class AlarmDotComCamera(Camera):
 
                         if stream_generation != self._stream_generation:
                             return
-                        config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport, allow_mobile=viewer and self._mobile_live_view)
+                        config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport, allow_mobile=viewer and self._mobile_live_view, **native_options)
 
                     except Exception as retry_err:
                         if stream_generation != self._stream_generation:
@@ -274,6 +277,8 @@ class AlarmDotComCamera(Camera):
                 return
 
             if stream_generation != self._stream_generation:
+                if config and config.get("streamType") == "nativeH264":
+                    await self._session.stop_mobile_stream(self._id)
                 return
             self._mjpeg_available = bool(config and config.get("streamType") == "mjpeg")
             if not config:
@@ -294,7 +299,7 @@ class AlarmDotComCamera(Camera):
                 self._mjpeg_available = False
                 self._webrtc_config = None
             else:
-                self._webrtc_config = None if self._mjpeg_available else config
+                self._webrtc_config = None if self._mjpeg_available or config.get("streamType") == "nativeH264" else config
                 self._empty_streams = 0
                 self._retry_stream_after = 0.0
                 self._last_empty_stream_warning = None
@@ -308,6 +313,7 @@ class AlarmDotComCamera(Camera):
         return (
             self._mjpeg_available
             or self._webrtc_config is not None
+            or (self._mobile_live_view and bool(self._native_stream_url()))
         )
 
     @property
@@ -337,6 +343,11 @@ class AlarmDotComCamera(Camera):
         await self._fetch_stream_info(viewer=True)
         return self._webrtc_config
 
+    def _native_stream_url(self) -> str | None:
+        getter = getattr(self._session, "get_native_stream_url", None)
+        url = getter(self._id) if callable(getter) else None
+        return url if isinstance(url, str) else None
+
     async def stream_source(self) -> str | None:
         """
         Return a native HA stream source.
@@ -345,7 +356,12 @@ class AlarmDotComCamera(Camera):
         uses handle_async_mjpeg_stream. Keep signed URLs out of native stream
         sources and frontend state.
         """
-        return None
+        if self._turned_off or not self._mobile_live_view:
+            return None
+        if url := self._native_stream_url():
+            return url
+        await self._fetch_stream_info(viewer=True, native=True)
+        return self._native_stream_url()
 
     async def async_turn_on(self) -> None:
         """Enable the camera and fetch fresh stream metadata."""
