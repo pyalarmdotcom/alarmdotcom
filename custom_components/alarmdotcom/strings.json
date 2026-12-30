@@ -80,6 +80,7 @@
                     "camera_on_demand": "Disable periodic camera token requests",
                     "ignore_mixed_analytics": "Ignore multi-class camera alerts",
                     "camera_stream_transport": "Preferred camera transport",
+                    "camera_mobile_live_view": "ADC-VDB105 doorbells allowed to use mobile login for requested live views (additional session)",
                     "camera_token_refresh_interval": "Camera token refresh interval"
                 },
                 "data_description": {

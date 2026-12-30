@@ -1,3 +1,7 @@
+## 2026.12.30b1
+
+- Add opt-in mobile WebRTC for ADC-VDB105 live views when the website has no supported stream. Thanks to @Wheemer for PR #247.
+
 ## 2026.12.30b0
 
 - Preserve provider event token query fields and distinguish missing freeze-zone states from explicit rest/open status.

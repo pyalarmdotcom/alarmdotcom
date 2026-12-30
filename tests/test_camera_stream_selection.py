@@ -17,6 +17,7 @@ async def stream_config(attributes, included, **kwargs):
     response = MagicMock()
     response.json = AsyncMock(return_value={"data": {"attributes": attributes}, "included": included})
     session.get = AsyncMock(return_value=response)
+    session.get_mobile_stream_info = AsyncMock(return_value=None)
     return await session.get_stream_info("system-2048", **kwargs)
 
 

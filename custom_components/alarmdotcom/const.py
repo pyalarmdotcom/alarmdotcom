@@ -75,6 +75,12 @@ CONF_CAMERA_TOKEN_REFRESH_INTERVAL = "camera_token_refresh_interval"  # minutes 
 CONF_CAMERA_ON_DEMAND = "camera_on_demand"
 CONF_IGNORE_MIXED_ANALYTICS = "ignore_mixed_analytics"
 CONF_CAMERA_STREAM_TRANSPORT = "camera_stream_transport"
+CONF_CAMERA_MOBILE_LIVE_VIEW = "camera_mobile_live_view"
+
+
+def is_vdb105_camera(info: dict) -> bool:
+    """Only the ADC-VDB105 has a verified mobile live-view path."""
+    return str(info.get("deviceModel", "")).strip().upper() == "ADC-VDB105"
 CONF_ARM_MODE_OPTIONS = {
     CONF_FORCE_BYPASS: "Force Bypass",
     CONF_SILENT_ARM: "Arm Silently",
@@ -90,6 +96,7 @@ CONF_OPTIONS_DEFAULT = {
     CONF_FULL_STATE_POLL_INTERVAL: 5,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL: 30,
     CONF_CAMERA_STREAM_TRANSPORT: "endToEnd",
+    CONF_CAMERA_MOBILE_LIVE_VIEW: [],
 }
 
 

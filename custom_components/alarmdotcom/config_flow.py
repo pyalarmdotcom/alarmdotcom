@@ -32,6 +32,7 @@ from .const import (
     CONF_ARM_HOME,
     CONF_ARM_MODE_OPTIONS,
     CONF_ARM_NIGHT,
+    CONF_CAMERA_MOBILE_LIVE_VIEW,
     CONF_CAMERA_ON_DEMAND,
     CONF_CAMERA_STREAM_TRANSPORT,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL,
@@ -47,6 +48,7 @@ from .const import (
     DOMAIN,
     PROVIDER_ALARMCOM,
     PROVIDER_TELUS,
+    is_vdb105_camera,
 )
 from .schema import vol
 
@@ -458,6 +460,8 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         """Initialize options flow."""
         self.options = dict(config_entry.options)
+        self._camera_entry = config_entry
+        self._eligible_mobile_cameras: dict[str, str] = {}
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -538,9 +542,28 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
         limit - the default of 15 seconds is a deliberate tradeoff, not a
         guarantee it's always safe to leave that low.
         """
+        session = getattr(getattr(self._camera_entry, "runtime_data", None), "camera_session", None)
+        if session is not None:
+            try:
+                cameras = await session.get_camera_list()
+            except Exception:
+                cameras = []
+            self._eligible_mobile_cameras = {
+                str(camera["id"]): f'{camera.get("description") or camera["id"]} ({camera["id"]})'
+                for camera in cameras
+                if is_vdb105_camera(camera) and camera.get("id") is not None
+            }
+        errors = {}
         if user_input is not None:
-            self.options.update(user_input)
-            return self.async_create_entry(title="", data=self.options)
+            chosen = user_input.get(CONF_CAMERA_MOBILE_LIVE_VIEW)
+            if chosen is not None and (
+                not isinstance(chosen, list)
+                or not set(chosen) <= self._eligible_mobile_cameras.keys()
+            ):
+                errors["base"] = "invalid_mobile_camera"
+            else:
+                self.options.update(user_input)
+                return self.async_create_entry(title="", data=self.options)
 
         schema = vol.Schema(
             {
@@ -592,8 +615,20 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
             }
         )
 
+        if self._eligible_mobile_cameras:
+            selected = self.options.get(CONF_CAMERA_MOBILE_LIVE_VIEW, [])
+            if not isinstance(selected, list):
+                selected = []
+            schema = schema.extend({
+                vol.Optional(
+                    CONF_CAMERA_MOBILE_LIVE_VIEW,
+                    default=[camera_id for camera_id in selected
+                             if camera_id in self._eligible_mobile_cameras],
+                ): cv.multi_select(self._eligible_mobile_cameras),
+            })
         return self.async_show_form(
             step_id="polling",
             data_schema=schema,
+            errors=errors,
             last_step=True,
         )

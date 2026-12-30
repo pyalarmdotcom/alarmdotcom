@@ -15,6 +15,13 @@ from _pyalarmdotcomajax.const import TELUS_URL_BASE
 from bs4 import BeautifulSoup
 from yarl import URL
 
+from .mobile_video import (
+    MobileVideoClient,
+    first_webrtc_endpoint,
+    summarize_live_video_stream,
+    webrtc_config_from_mobile,
+)
+
 URL_BASE = "https://www.alarm.com/"
 API_URL_BASE = URL_BASE + "web/api/"
 
@@ -195,6 +202,30 @@ LIVE_VIDEO_ERRORS = {
 }
 
 
+def summarize_website_stream(body: Any) -> dict[str, Any]:
+    """Return a log-safe summary of a website live-video document."""
+    if not isinstance(body, dict):
+        return {"document": type(body).__name__}
+    raw_data = body.get("data")
+    data = raw_data if isinstance(raw_data, dict) else {}
+    raw_attrs = data.get("attributes")
+    attrs = raw_attrs if isinstance(raw_attrs, dict) else {}
+    included = [
+        item.get("type")
+        for item in body.get("included") or []
+        if isinstance(item, dict) and item.get("type")
+    ]
+    return {
+        "has_attributes": bool(attrs),
+        "attribute_keys": sorted(str(key) for key in attrs),
+        "isMjpeg": attrs.get("isMjpeg"),
+        "has_janus_gateway": bool(attrs.get("janusGatewayUrl")),
+        "has_janus_token": bool(attrs.get("janusToken")),
+        "errorEnum": attrs.get("errorEnum"),
+        "included_types": included,
+    }
+
+
 def live_video_error(code: Any) -> str:
     """Describe an empty stream without inferring a cause from a missing code."""
     if type(code) is not int or code == 0:
@@ -248,6 +279,9 @@ class AlarmCameraSession:
         # Concurrent platform setup shares one successful camera inventory.
         self._camera_list_lock = asyncio.Lock()
         self._camera_list_cache: list[dict] | None = None
+        self._mobile_client: MobileVideoClient | None = None
+        self._mobile_streams: dict[str, dict] = {}
+        self._mobile_retry_after: dict[str, float] = {}
         self._camera_list_cached_at = 0.0
         self.camera_inventory_complete = False
         self._camera_list_failure: CameraInventoryResponseError | None = None
@@ -763,14 +797,33 @@ class AlarmCameraSession:
             return None
         return validated_mjpeg_url(attrs.get("proxyUrl"))
 
-    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd") -> dict | None:
+    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd", allow_mobile: bool = False) -> dict | None:
         """
         Fetch WebRTC config for a camera.
 
         Important: do not swallow ClientResponseError here.
         camera.py needs 401/403 to bubble up so it can retry auth.
         """
-        body = await self._get_stream_document(camera_id)
+        # Do not let an earlier unsupported result mask a later auth/offline failure.
+        self.stream_failures.pop(camera_id, None)
+        try:
+            body = await self._get_stream_document(camera_id)
+        except aiohttp.ClientResponseError as err:
+            if err.status in (401, 403):
+                raise
+            _LOGGER.warning(
+                "Website live stream request failed for camera %s (HTTP %s)",
+                camera_id,
+                err.status,
+            )
+            raise
+        except Exception as err:
+            _LOGGER.warning(
+                "Website live stream request failed for camera %s (%s)",
+                camera_id,
+                type(err).__name__,
+            )
+            raise
 
         # Stream responses contain short-lived authentication secrets. Never
         # emit raw responses, even when DEBUG logging is explicitly enabled.
@@ -783,6 +836,14 @@ class AlarmCameraSession:
         self.stream_failures.pop(camera_id, None)
         data = body.get("data") if isinstance(body, dict) else None
         if not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
+            _LOGGER.warning(
+                "Website live stream for camera %s has no attributes: %s",
+                camera_id,
+                summarize_website_stream(body),
+            )
+            mobile = await self.get_mobile_stream_info(camera_id) if allow_mobile else None
+            if mobile is not None:
+                return mobile
             self.stream_failures[camera_id] = "missing_stream_attributes"
             return None
         top_attrs = data["attributes"]
@@ -876,11 +937,75 @@ class AlarmCameraSession:
             )
             return config
 
-        self.stream_failures[camera_id] = live_video_error(top_attrs.get("errorEnum"))
+        _LOGGER.warning(
+            "Website live stream for camera %s has no playable WebRTC, Janus, or MJPEG source: %s",
+            camera_id,
+            summarize_website_stream(body),
+        )
+        if top_attrs.get("errorEnum") in (2, "2"):
+            self.stream_failures[camera_id] = "device_not_connected"
+            return None
+        mobile = await self.get_mobile_stream_info(camera_id) if allow_mobile else None
+        if mobile is not None:
+            return mobile
+        self.stream_failures[camera_id] = (
+            "mobile_opt_in_available"
+            if not allow_mobile and top_attrs.get("errorEnum") == 0
+            else live_video_error(top_attrs.get("errorEnum"))
+        )
         _LOGGER.debug("No supported video configuration (%s).", self.stream_failures[camera_id])
         return None
 
+    def _camera_is_doorbell(self, camera_id: str) -> bool:
+        for camera in self._camera_list_cache or []:
+            if str(camera.get("id")) == str(camera_id):
+                return camera.get("isDoorbellCamera") is True
+        return True
+
+    async def get_mobile_stream_info(self, camera_id: str) -> dict | None:
+        """Fetch the APK GetLiveVideoStream source when the website document is empty."""
+        if monotonic() < self._mobile_retry_after.get(camera_id, 0):
+            return None
+        if self._mobile_client is None:
+            self._mobile_client = MobileVideoClient(self)
+        doorbell = self._camera_is_doorbell(camera_id)
+        try:
+            parsed = await self._mobile_client.get_live_video_stream(
+                camera_id, doorbell=doorbell
+            )
+        except Exception as err:
+            self._mobile_retry_after[camera_id] = monotonic() + 300
+            _LOGGER.warning(
+                "Mobile live stream request failed for camera %s (%s)",
+                camera_id,
+                type(err).__name__,
+            )
+            return None
+        self._mobile_streams[camera_id] = {"doorbell": doorbell}
+        summary = summarize_live_video_stream(parsed)
+        endpoint = first_webrtc_endpoint(parsed)
+        if endpoint is None:
+            self._mobile_retry_after[camera_id] = monotonic() + 300
+            self.stream_failures[camera_id] = "mobile_no_playable_endpoint"
+            _LOGGER.warning(
+                "Mobile live stream for camera %s returned no playable endpoint: %s",
+                camera_id,
+                summary,
+            )
+            return None
+        return webrtc_config_from_mobile(endpoint)
+
+    async def stop_mobile_stream(self, camera_id: str) -> None:
+        """Stop a mobile live stream started for this camera."""
+        info = self._mobile_streams.pop(camera_id, None) or {}
+        if self._mobile_client is not None and info:
+            await self._mobile_client.end_live_stream(
+                camera_id, doorbell=bool(info.get("doorbell", True))
+            )
+
     async def close(self) -> None:
         """Close the HTTP session only if we own it."""
+        for camera_id in list(self._mobile_streams):
+            await self.stop_mobile_stream(camera_id)
         if self._owns_session and self.session and not self.session.closed:
             await self.session.close()

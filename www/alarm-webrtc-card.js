@@ -443,9 +443,14 @@ class AlarmWebRTCCard extends HTMLElement {
       }
       this._secureConfig = config;
       this.hass = this._hass;
-    }).catch(() => {
+    }).catch((error) => {
       if (this.config.entity !== requestEntity || requestSerial !== this._requestSerial) return;
       clearTimeout(this._requestTimeout);
+      if (error?.code === "mobile_opt_in_required") {
+        this._requesting = false;
+        this.renderPlaceholder("Enable mobile live view for this ADC-VDB105 in Alarm.com integration options.");
+        return;
+      }
       this._log("WebRTC credential request failed");
       this._requesting = false;
       this._scheduleRetry("Credential request failed");
