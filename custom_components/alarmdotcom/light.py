@@ -10,9 +10,6 @@ from typing import TYPE_CHECKING, Any, Generic, Literal
 
 import _pyalarmdotcomajax as pyadc
 from homeassistant.components.light import (
-    ATTR_BRIGHTNESS,
-    ATTR_COLOR_TEMP_KELVIN,
-    ATTR_RGB_COLOR,
     ColorMode,
     LightEntity,
     LightEntityDescription,
@@ -137,7 +134,9 @@ async def control_fn(
 ) -> None:
     """Turn the light on or off."""
 
-    brightness = options.get(ATTR_BRIGHTNESS)
+    # These service argument keys are stable across supported HA versions.
+    # Avoid deprecated ATTR_* imports and requiring the newer light enums.
+    brightness = options.get("brightness")
 
     try:
         if command == "turn_on":
@@ -148,9 +147,9 @@ async def control_fn(
                 await controller.set_brightness(light_id, math.ceil(brightness_to_value(BRIGHTNESS_SCALE, brightness)))
             else:
                 await controller.turn_on(light_id)
-            if (rgb := options.get(ATTR_RGB_COLOR)) is not None:
+            if (rgb := options.get("rgb_color")) is not None:
                 await controller.set_color(light_id, hex_color="#{:02X}{:02X}{:02X}".format(*rgb))
-            elif (kelvin := options.get(ATTR_COLOR_TEMP_KELVIN)) is not None:
+            elif (kelvin := options.get("color_temp_kelvin")) is not None:
                 fraction = (MAX_COLOR_TEMP_KELVIN - kelvin) / (MAX_COLOR_TEMP_KELVIN - MIN_COLOR_TEMP_KELVIN)
                 await controller.set_color(light_id, percent_warmth=round(max(0, min(1, fraction)) * 100))
         elif command == "turn_off":

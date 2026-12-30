@@ -8,7 +8,7 @@ from _pyalarmdotcomajax.controllers.lights import LightController
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBroker, EventBrokerTopic
 from _pyalarmdotcomajax.exceptions import UnsupportedOperation
 from _pyalarmdotcomajax.websocket.client import WebSocketClient
-from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_COLOR_TEMP_KELVIN, ATTR_RGB_COLOR, ColorMode
+from homeassistant.components.light import ColorMode
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from pytest_homeassistant.common import MockConfigEntry
@@ -125,9 +125,9 @@ def test_color_capabilities_do_not_mix_brightness_with_color(rgb, white, dimmer,
 
 
 @pytest.mark.parametrize(("options", "color"), [
-    ({ATTR_RGB_COLOR: (255, 0, 128)}, {"hex_color": "#FF0080"}),
-    ({ATTR_COLOR_TEMP_KELVIN: 2700}, {"percent_warmth": 100}),
-    ({ATTR_COLOR_TEMP_KELVIN: 6500}, {"percent_warmth": 0}),
+    ({"rgb_color": (255, 0, 128)}, {"hex_color": "#FF0080"}),
+    ({"color_temp_kelvin": 2700}, {"percent_warmth": 100}),
+    ({"color_temp_kelvin": 6500}, {"percent_warmth": 0}),
 ])
 async def test_light_commands_include_selected_color(options, color):
     """Power and color changes both reach the controller."""
@@ -140,9 +140,18 @@ async def test_light_commands_include_selected_color(options, color):
 async def test_zero_brightness_turns_off_without_sending_a_color():
     """A brightness-zero command should not momentarily turn the light on."""
     controller = SimpleNamespace(turn_off=AsyncMock(), set_color=AsyncMock())
-    await control_fn(controller, "light", "turn_on", {ATTR_BRIGHTNESS: 0, ATTR_RGB_COLOR: (255, 0, 0)})
+    await control_fn(controller, "light", "turn_on", {"brightness": 0, "rgb_color": (255, 0, 0)})
     controller.turn_off.assert_awaited_once_with("light")
     controller.set_color.assert_not_awaited()
+
+
+async def test_light_brightness_and_color_service_arguments():
+    """Stable HA service keys send brightness and color without legacy constants."""
+    controller = SimpleNamespace(turn_on=AsyncMock(), set_brightness=AsyncMock(), set_color=AsyncMock())
+    await control_fn(controller, "light", "turn_on", {"brightness": 255, "rgb_color": (1, 2, 3)})
+    controller.set_brightness.assert_awaited_once_with("light", 99)
+    controller.set_color.assert_awaited_once_with("light", hex_color="#010203")
+    controller.turn_on.assert_not_awaited()
 
 
 async def test_color_put_preserves_required_device_metadata():

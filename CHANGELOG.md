@@ -1,3 +1,9 @@
+## 2026.12.30b3 (beta)
+
+- Avoid deprecated Home Assistant light service constants for brightness, RGB and color temperature while retaining the existing service keys and compatibility minimum.
+- Add regression coverage for combined brightness and RGB commands; retain existing color and zero-brightness coverage.
+- Includes all 2026.12.30b2 changes. [Release notes](release-notes/2026.12.30b3.md)
+
 ## 2026.12.30b2 (beta)
 
 - Adapt @Wheemer’s #249 and #250: explicit provider normal status for unmonitored freeze zones, environmental inventory even when empty, and duplicate repair discovery with registry safety checks.
