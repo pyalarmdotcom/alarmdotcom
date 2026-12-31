@@ -1,3 +1,9 @@
+## 2026.12.31b0 (beta)
+
+- Adapt @Wheemer's [#254](https://github.com/ibasebcast/ha-alarmdotcom/pull/254): rescan failed duplicate entries after startup, recognize a unique loaded registry owner, and surface blocked cleanup as a Repair without bypassing confirmation or reference checks. Ignore only transient MFA metadata when comparing account configuration and reject ambiguous owners or systems.
+- Add regression cases for different providers, competing systems and multiple loaded owners. Includes all 2026.12.30b3 fixes.
+- [Release notes](release-notes/2026.12.31b0.md)
+
 ## 2026.12.30b3 (beta)
 
 - Avoid deprecated Home Assistant light service constants for brightness, RGB and color temperature while retaining the existing service keys and compatibility minimum.

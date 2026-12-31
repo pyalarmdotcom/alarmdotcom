@@ -17,7 +17,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.alarmdotcom as component
-from custom_components.alarmdotcom.const import DOMAIN
+from custom_components.alarmdotcom.const import CONF_MFA_TOKEN, DOMAIN
 from custom_components.alarmdotcom.hub import AlarmHub
 from custom_components.alarmdotcom.repairs import async_create_fix_flow
 
@@ -368,6 +368,90 @@ async def test_duplicate_entry_without_hub_gets_repair_after_owner_loads(hass):
     )
 
 
+async def test_setup_retry_duplicate_does_not_get_repair(hass):
+    """SETUP_RETRY may still be retrying; do not offer destructive cleanup yet."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds)
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_RETRY, data=creds)
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._scan_duplicate_entry_repairs(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is None
+
+
+async def test_duplicate_with_extra_entity_still_surfaces_repair(hass):
+    """Leftover entities must not hide the Repair; confirmation remains gated."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR)
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    stale = registry.async_get_or_create(
+        config_entry_id=duplicate.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, "leftover-on-duplicate", config_entry=duplicate, device_id=stale.id
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._recover_empty_duplicate_entry(hass, duplicate, "synthetic-system")
+    issue_id = f"duplicate_entry_{duplicate.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    flow = await async_create_fix_flow(hass, issue_id, ir.async_get(hass).async_get_issue(DOMAIN, issue_id).data)
+    flow.hass = hass
+    await flow.async_step_init()
+    result = await flow.async_step_confirm({})
+    assert result["type"] == "abort"
+    assert result["reason"] == "cleanup_not_safe"
+
+
+async def test_mfa_token_does_not_block_duplicate_inference(hass):
+    """Credential-matched duplicates with extra setup metadata still infer ownership."""
+    hass.set_state(CoreState.running)
+    owners = hass.data.setdefault(DOMAIN + "_system_owners", {})
+    owner = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.LOADED,
+        data={"username": "synthetic", "password": "synthetic", CONF_MFA_TOKEN: "keep"},
+    )
+    duplicate = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.SETUP_ERROR,
+        data={"username": "synthetic", "password": "synthetic"},
+    )
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    owners["synthetic-system"] = owner.entry_id
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    assert component._infer_duplicate_system_id(hass, registry, duplicate) == "synthetic-system"
+
+
 async def test_shared_duplicate_hub_cannot_be_removed(hass):
     """A service record attached to another entry is never an unused artifact."""
     hass.set_state(CoreState.running)
@@ -529,6 +613,144 @@ async def test_two_duplicate_entries_without_hubs_get_repairs(hass):
     )
     component._claim_system(hass, owner, "synthetic-system")
     await component._scan_duplicate_entry_repairs(hass)
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, f"duplicate_entry_{dup_a.entry_id}") is not None
+    assert issues.async_get_issue(DOMAIN, f"duplicate_entry_{dup_b.entry_id}") is not None
+
+
+
+
+async def test_duplicate_inference_rejects_different_provider(hass):
+    """Matching credentials alone do not establish the same provider configuration."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data={**creds, "provider": "alarmcom"})
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data={**creds, "provider": "telus"})
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._scan_duplicate_entry_repairs(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is None
+
+
+async def test_duplicate_inference_includes_unclaimed_other_system(hass):
+    """A claimed owner does not hide a second possible account/system."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owners = [MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds) for _ in range(2)]
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds)
+    for entry in (*owners, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    for owner, system_id in zip(owners, ("system-one", "system-two"), strict=True):
+        registry.async_get_or_create(
+            config_entry_id=owner.entry_id,
+            identifiers={(DOMAIN, system_id)},
+            entry_type=dr.DeviceEntryType.SERVICE,
+            model="Security System",
+        )
+    component._claim_system(hass, owners[0], "system-one")
+    await component._scan_duplicate_entry_repairs(hass)
+    assert component._infer_duplicate_system_id(hass, registry, duplicate) is None
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is None
+
+
+async def test_duplicate_repair_rejects_multiple_loaded_owners(hass):
+    """Even a claimed owner cannot authorize cleanup when two loaded entries match."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owners = [MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds) for _ in range(2)]
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds)
+    for entry in (*owners, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    for owner in owners:
+        registry.async_get_or_create(
+            config_entry_id=owner.entry_id,
+            identifiers={(DOMAIN, "synthetic-system")},
+            entry_type=dr.DeviceEntryType.SERVICE,
+            model="Security System",
+        )
+    component._claim_system(hass, owners[0], "synthetic-system")
+    assert component._owner_entry_id_for_system(hass, "synthetic-system", duplicate=duplicate) is None
+    await component._scan_duplicate_entry_repairs(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is None
+
+
+async def test_duplicate_repair_without_system_owners_map(hass):
+    """Registry-backed owner lookup works when ownership has not been claimed yet."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds)
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds)
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    hass.data.pop(DOMAIN + "_system_owners", None)
+    await component._run_duplicate_entry_maintenance(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is not None
+
+
+async def test_late_failed_duplicate_gets_repair_on_maintenance_rescan(hass):
+    """Duplicates that fail after the first scan still get a Repair on the next pass."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "synthetic", "password": "synthetic"}
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds)
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_IN_PROGRESS, data=creds)
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._scan_duplicate_entry_repairs(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is None
+    duplicate.mock_state(hass, ConfigEntryState.SETUP_ERROR)
+    await component._run_duplicate_entry_maintenance(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is not None
+
+
+async def test_acharest_three_entries_two_failed_duplicates_get_repairs(hass):
+    """Three integration entries with two SETUP_ERROR duplicates surface two Repairs."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    creds = {"username": "securitas", "password": "synthetic"}
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, data=creds, title="Working")
+    dup_a = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds, title="Failed A")
+    dup_b = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR, data=creds, title="Failed B")
+    for entry in (owner, dup_a, dup_b):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._run_duplicate_entry_maintenance(hass)
     issues = ir.async_get(hass)
     assert issues.async_get_issue(DOMAIN, f"duplicate_entry_{dup_a.entry_id}") is not None
     assert issues.async_get_issue(DOMAIN, f"duplicate_entry_{dup_b.entry_id}") is not None
