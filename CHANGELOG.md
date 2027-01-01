@@ -1,3 +1,9 @@
+## 2026.12.31 (stable)
+
+- Promote the tested 2026.12.31b0 candidate and all changes since 2026.12.16, including catalog ordering, panel conflict reconciliation, battery summary updates, WebSocket session protection, camera recovery, opt-in experimental SkyBell streaming, guarded duplicate repairs and light deprecation fixes.
+- Thank @Wheemer, @wsorenson, @tshow, Dependabot and the community testers; see the [release notes](release-notes/2026.12.31.md) for PR attribution, upgrade guidance and unresolved limitations.
+- Restore distribution-specific README badges, installation paths and issue-reporting links.
+
 ## 2026.12.31b0 (beta)
 
 - Adapt @Wheemer's [#254](https://github.com/ibasebcast/ha-alarmdotcom/pull/254): rescan failed duplicate entries after startup, recognize a unique loaded registry owner, and surface blocked cleanup as a Repair without bypassing confirmation or reference checks. Ignore only transient MFA metadata when comparing account configuration and reject ambiguous owners or systems.

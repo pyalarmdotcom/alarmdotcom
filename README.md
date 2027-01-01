@@ -1,26 +1,32 @@
-# Maintained Fork
+<hr>
+<p align="center"><img src="https://user-images.githubusercontent.com/466460/175781161-dd70c5b4-d45a-4cdb-bf57-d4fd7fbedb0b.png" width="125"></p>
+<h1 align="center">Alarm.com for Home Assistant</h1>
+<p align="center">This is an unofficial project that is not affiliated with Alarm.com</p>
+<br />
+<p align="center">
+  <a href="https://github.com/pyalarmdotcom/alarmdotcom/actions/workflows/hassfest.yaml"><img alt="HACS/Hassfest validation" src="https://github.com/pyalarmdotcom/alarmdotcom/actions/workflows/hassfest.yaml/badge.svg?branch=master"></a>
+  <a href="https://github.com/pyalarmdotcom/alarmdotcom/actions/workflows/pre-commit.yaml"><img alt="Pre-commit checks" src="https://github.com/pyalarmdotcom/alarmdotcom/actions/workflows/pre-commit.yaml/badge.svg?branch=master" /></a>
+  <a href="https://github.com/pyalarmdotcom/alarmdotcom/commits/master"><img src="https://img.shields.io/github/commit-activity/y/pyalarmdotcom/alarmdotcom.svg" /></a>
+  <a href="https://buymeacoffee.com/ibasebcast"><img alt="Support ongoing integration maintenance" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20Maintenance-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Default-41BDF5.svg" /></a>
+  <a href="https://github.com/pyalarmdotcom/alarmdotcom/releases"><img src="https://img.shields.io/github/release/pyalarmdotcom/alarmdotcom.svg" /></a>
+  <a href="https://github.com/pyalarmdotcom/alarmdotcom/blob/master/LICENSE"><img alt="GitHub" src="https://img.shields.io/github/license/pyalarmdotcom/alarmdotcom"></a>
+</p>
 
-This is the maintained independent distribution of **Alarm.com for Home Assistant**. The [official repository](https://github.com/pyalarmdotcom/alarmdotcom) is the source of record; both distributions share runtime code, release notes and version numbers. Existing users can remain on this update channel. See [distribution maintenance](docs/maintenance/distribution-parity.md).
+<hr />
 
-The goal of this fork is to maintain compatibility with modern Home Assistant releases while continuing development of the Alarm.com integration as the Home Assistant platform evolves.
+This is a custom component that allows Home Assistant to interface with [Alarm.com](https://www.alarm.com/) by using the Alarm.com website's unofficial API. This component is designed primarily to integrate the Alarm.com security system functions; as such, it requires an Alarm.com package which includes security system support.
 
-Recent Home Assistant updates introduced architectural changes that affect older integrations. This fork adapts the integration to those changes and ensures continued functionality, including compliance with the Home Assistant device registry enforcement requirements introduced in Home Assistant 2025.12.
+Please note that Alarm.com may break functionality at any time.
 
-Repository and issue tracker:
+![image](https://user-images.githubusercontent.com/466460/171702200-c5edd68b-c54f-4ca4-82b3-d5a0bb97702b.png)
 
-https://github.com/ibasebcast/ha-alarmdotcom
+![image](https://user-images.githubusercontent.com/466460/171701963-e5b5f765-6817-4313-8fa1-6035f4c453e9.png)
 
-Community feedback, testing, and contributions are welcome.
 
----
-
-# Overview
-
-This custom integration allows Home Assistant to interface with [**Alarm.com**](https://Alarm.com) using the Alarm.com web platform.
-
-The integration focuses primarily on Alarm.com security system functionality and requires an Alarm.com service package that includes security system support.
-
-Because this integration communicates with Alarm.com cloud services, functionality may change if Alarm.com modifies their platform.
+**Original repository and HACS default listing:** Both distributions share release versions and integration behavior. Keep your existing update channel, and install only one. [Report issues here](https://github.com/pyalarmdotcom/alarmdotcom/issues). See [distribution maintenance](docs/maintenance/distribution-parity.md).
 
 ---
 > [!WARNING]
@@ -60,61 +66,33 @@ entries are not removed automatically; retain the intended entry and its entitie
 
 ## Installation
 
-**Stable release:** [Latest published release](https://github.com/ibasebcast/ha-alarmdotcom/releases/latest). See the [changelog](CHANGELOG.md) for earlier releases.
+**Stable release:** [Latest published release](https://github.com/pyalarmdotcom/alarmdotcom/releases/latest).
 
-Back up Home Assistant before updating through Marketplace or HACS. Restart Home Assistant after the update.
+**HACS status:** Official default catalog listing.
 
-**HACS status:** [The default-catalog submission](https://github.com/hacs/default/pull/12316) is under maintainer review. Use the custom-repository steps below.
+[![Open Alarm.com in Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=pyalarmdotcom&repository=alarmdotcom&category=integration)
 
-### Install using Marketplace (Home Assistant 2026.11 and later)
+1. Use [HACS](https://hacs.xyz/) (or **Settings > Marketplace**, if that is how it appears on your system) to find **Alarm.com**, repository `pyalarmdotcom/alarmdotcom`, and install the latest published stable release.
+2. Restart Home Assistant after installation or an update.
+3. For a new setup, open **Settings > Devices & Services > Add Integration > Alarm.com**.
+4. Enter your Alarm.com username, password, and verification code when requested.
 
-[![Open the maintained Alarm.com listing in Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ibasebcast&repository=ha-alarmdotcom&category=integration)
+[![Open Alarm.com in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=pyalarmdotcom&repository=alarmdotcom&category=integration)
 
-Add the maintained repository if prompted, then choose **Install** and restart Home Assistant. If the original Alarm.com repository already owns the integration folder, see [Switching from the original Alarm.com repository](#switching-from-the-original-alarmcom-repository).
+#### Upgrading an existing original installation
 
-### Install using HACS (before Home Assistant 2026.11)
+- Make a full Home Assistant backup before updating, particularly from v3 or the old v4 beta.
+- Update the existing repository installation and restart Home Assistant. Keep the existing integration entry, devices, and entities.
+- If prompted to authenticate, use the existing entry's authentication flow rather than adding a second entry.
+- Verify entity IDs and your existing automations/dashboard cards. The included configuration migrations are tested automatically, but a complete live v3 upgrade has not been verified.
+- Recheck arming profiles and any v3 device-specific controls. The v4-derived implementation does not reproduce every old switch, select, or number entity.
+- For rollback after a configuration migration, restore the full backup, including configuration and registries. Reinstalling older code alone may not undo the migration.
 
-[![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ibasebcast&repository=ha-alarmdotcom&category=integration)
+#### Switching between repository distributions
 
-The button above opens this repository in HACS on your Home Assistant instance (it uses [My Home Assistant](https://my.home-assistant.io/)). If you have not linked an instance, use the manual steps below.
+Users of the maintained independent distribution can continue using it. If you choose to switch, back up first and change only the installed repository source. Do not delete your Alarm.com entry, and do not install both distributions in the same directory.
 
-1. Open **HACS**
-2. Navigate to **Integrations**
-3. Click the **three-dot menu**
-4. Select **Custom repositories**
-5. Add the repository:
-
-```
-https://github.com/ibasebcast/ha-alarmdotcom
-```
-
-6. Select **Integration** as the category
-7. Click **Add**
-8. Install **Alarm.com**
-9. Restart Home Assistant
-
-For a new installation, add the integration after restarting. If you already have an Alarm.com entry, use the migration steps below.
-
-**Settings → Devices & Services → Add Integration → Alarm.com**
-
-[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=alarmdotcom)
-
-### Switching from the original Alarm.com repository
-
-#### Home Assistant OS with Marketplace
-
-If Marketplace says the `alarmdotcom` folder belongs to `pyalarmdotcom/alarmdotcom`, choose **Cancel** on **Delete and uninstall**. Keep the existing Alarm.com entry under **Settings → Devices & Services**. This procedure was verified on a live Home Assistant OS system by switching to the original repository and back to the maintained version.
-
-[![Add the repair app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fibasebcast%2Fmarketplace-repository-repair) [![Open Marketplace Repository Repair](https://my.home-assistant.io/badges/supervisor_app.svg)](https://my.home-assistant.io/redirect/supervisor_app/?app=9daa5e6c_marketplace_repair)
-
-1. Make a full Home Assistant backup. [Open the maintained Alarm.com listing in Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ibasebcast&repository=ha-alarmdotcom&category=integration) and add it if prompted.
-2. Use the buttons above to add the repair app repository and open **Marketplace Repository Repair**. Install or update it to **0.1.2 or later**, then choose **Start → Open Web UI**.
-3. Select **Preview switch to maintained Alarm.com**. Confirm the source is `pyalarmdotcom/alarmdotcom` and the destination is `ibasebcast/ha-alarmdotcom`. Confirm you have a full backup, then select **Repair and restart Home Assistant**. The app backs up the Marketplace metadata and clears the old repository's claim.
-4. Once Home Assistant is back, open the maintained listing in Marketplace and choose **Install** or **Update**, as indicated by the repair app. Restart if prompted, then verify your existing Alarm.com devices, entities, and automations.
-
-For Home Assistant Container, see the [manual repair instructions](https://github.com/ibasebcast/marketplace-repository-repair#manual-repair-on-container-or-from-a-host-shell).
-
-**HACS (before Home Assistant 2026.11).** If HACS reports that the `alarmdotcom` directory belongs to `pyalarmdotcom/alarmdotcom`, back up Home Assistant and remove the original repository's installed files using its **Remove** or **Uninstall** action in HACS. Both listings are named Alarm.com, so check the repository URL first. Keep the existing Alarm.com entry under **Settings → Devices & Services**. Install `ibasebcast/ha-alarmdotcom` as described above before restarting Home Assistant, then verify that the existing entry loads and HACS shows the maintained repository as installed.
+If Marketplace reports that `custom_components/alarmdotcom` belongs to another repository, follow the [verified Marketplace Repository Repair procedure](https://github.com/ibasebcast/ha-alarmdotcom#switching-from-the-original-alarmcom-repository). The documented live test was from the original repository to the maintained distribution and back on earlier builds; it is not proof of v3 configuration compatibility. This release uses configuration schema 5. Before switching to another distribution or older release, confirm it supports schema 5, or restore your full pre-upgrade backup.
 
 ## Prerequisites
 You need an active security account and at least one connected device. Use
@@ -127,7 +105,7 @@ Sign into the Alarm.com website using the **exact credentials configured in Home
 
 In Alarm.com's login management, grant access to the required device categories. In particular, enable **Lights/Thermostats** if you expect those devices in HA. Enable the **Activity** read permission for activity-history features. Reload the integration after changing permissions.
 
-Missing permissions can produce empty device lists or HTTP 423 responses while other device categories continue working. In #115, enabling Lights/Thermostats for the dedicated HA login immediately restored all four lights. Check permissions before reinstalling, capturing network traffic, or trying another build.
+Missing permissions can produce empty device lists or HTTP 423 responses while other device categories continue working. In [fork #115](https://github.com/ibasebcast/ha-alarmdotcom/issues/115), enabling Lights/Thermostats for the dedicated HA login immediately restored all four lights. Check permissions before reinstalling, capturing network traffic, or trying another build.
 
 ## Setup
 
@@ -299,7 +277,7 @@ Where supported, check **Low Battery** and the system’s **Sensor Low Battery**
 Alarm.com may use different internal identifiers for some sensors.
 If a supported sensor does not appear in Home Assistant, please open an issue.
 
-https://github.com/ibasebcast/ha-alarmdotcom/issues
+https://github.com/pyalarmdotcom/alarmdotcom/issues
 
 ---
 
@@ -515,20 +493,28 @@ Community testing and feedback help guide development priorities.
 
 ---
 
+# Known Issues and Limitations
+
+- WebSocket handshake retries and provider disconnects are still possible; HTTP polling is a fallback, not a guarantee of prompt device updates ([fork #176](https://github.com/ibasebcast/ha-alarmdotcom/issues/176)).
+- Panel event/snapshot conflicts may temporarily show Unknown; [upstream #585](https://github.com/pyalarmdotcom/alarmdotcom/issues/585) confirms automatic recovery in ordinary use on one system.
+- Continuous Janus playback remains under investigation ([upstream #553](https://github.com/pyalarmdotcom/alarmdotcom/issues/553), [fork #177](https://github.com/ibasebcast/ha-alarmdotcom/issues/177)). Experimental ADC-VDB105 mobile streaming is disabled by default; hardware validation is pending ([fork #190](https://github.com/ibasebcast/ha-alarmdotcom/issues/190)).
+- Unknown freeze readings are not evidence of safe temperatures ([fork #241](https://github.com/ibasebcast/ha-alarmdotcom/issues/241)). Panic activation is not included.
+- Direct live v3 upgrades remain unverified; keep the existing entry and a full backup.
+
 # Contributing
 
 Issues and pull requests are welcome.
 
 Please report bugs or feature requests here:
 
-https://github.com/ibasebcast/ha-alarmdotcom/issues
+https://github.com/pyalarmdotcom/alarmdotcom/issues
 
 When reporting issues include:
 
 * Home Assistant version
 * Integration version
-* Relevant Home Assistant logs
-* Diagnostics of your alarm.com config entry
+* Relevant sanitized Home Assistant logs
+* Sanitized diagnostics of your Alarm.com config entry (remove credentials, codes, tokens, account/device identifiers, URLs and private information before posting)
 
 ---
 
@@ -539,11 +525,11 @@ This integration is currently maintained by:
 **Chris Pulliam**
 GitHub: https://github.com/ibasebcast
 
-The maintainer of this fork operates Alarm.com systems professionally and has access to multiple Alarm.com environments, allowing testing across a wider variety of devices and system configurations.
+The maintainer of this project operates Alarm.com systems professionally and has access to multiple Alarm.com environments, allowing testing across a wider variety of devices and system configurations.
 
 The goal of this project is to ensure the Alarm.com ecosystem remains usable within Home Assistant as the platform evolves.
 
-This fork exists to provide:
+This project exists to provide:
 
 * Continued compatibility with new Home Assistant versions
 * Expanded device support
@@ -555,6 +541,8 @@ This fork exists to provide:
 # Credits
 
 Thanks to [Elhad Bar-Shai](https://github.com/elahd), [Justin Wong](https://github.com/uvjustin), and all prior contributors. We also credit [kjjohnsen](https://github.com/kjjohnsen) for the earlier [Alarm.com WebRTC camera integration and card](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration). Its card was [first committed on February 14, 2026](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration/commit/ceea6e9880310a1e41fd0700f2ea507fc1c0997e), before [this project's initial camera-card commit on March 20, 2026](https://github.com/ibasebcast/ha-alarmdotcom/commit/a1bba5484d4b65e6857b3cf0e09e05dce7406948). Both distributed card sources retain the original copyright and MIT license notice.
+
+Thank you to [Steve Reid (@Wheemer)](https://github.com/Wheemer), [@wsorenson](https://github.com/wsorenson), [@tshow](https://github.com/tshow), [@thrundle-1701](https://github.com/thrundle-1701), and all contributors and community testers. See the [release notes](release-notes/2026.12.31.md) for detailed attribution.
 
 # License
 

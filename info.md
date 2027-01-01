@@ -1,11 +1,32 @@
 # Alarm.com for Home Assistant
 
-An unofficial integration for Alarm.com security systems, cameras, locks, lights,
-garage doors/gates, thermostats, sensors, and supported water valves.
+Unofficial community-maintained integration, not affiliated with Alarm.com. Install only one distribution.
 
-See [README.md](README.md) for setup, upgrades, supported devices, limitations,
-known issues, and the bundled WebRTC camera card. Camera resources are served at
-`/alarmdotcom/alarm-webrtc-card.js`; manual copying into `www/` is not required.
+HACS default catalog | [Stable release](https://github.com/pyalarmdotcom/alarmdotcom/releases/latest) | [Documentation](https://github.com/pyalarmdotcom/alarmdotcom) | [Report an issue](https://github.com/pyalarmdotcom/alarmdotcom/issues)
 
-Back up before upgrading and keep your existing Alarm.com configuration entry.
-See [release notes](release-notes/2026.11.17.md) for the stable release.
+## Supported Devices
+
+| Device | Actions |
+|--------|---------|
+| Alarm Panel | Arm Away, Arm Stay, Arm Night, Disarm |
+| Garage Door / Gate | Open, Close |
+| Lock | Lock, Unlock |
+| Light | On, Off, Brightness |
+| Thermostat | Heat, Cool, Auto, Fan, Schedule |
+| Water Valve | Open, Close |
+| Sensor | Contact, Motion, Smoke, CO, Water, Glass Break, Freeze |
+| Camera | WebRTC live stream, Snapshot |
+
+## Camera Setup
+
+After restarting, the integration registers its bundled WebRTC card on storage-managed dashboards. Add to any dashboard:
+
+```yaml
+type: custom:alarm-webrtc-card
+entity: camera.your_camera_name
+```
+
+## Requirements
+
+- Home Assistant 2025.5.0 or newer
+- An active Alarm.com account with security system access
