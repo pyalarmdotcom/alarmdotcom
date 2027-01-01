@@ -31,7 +31,7 @@ class WaterMeterAttributes(AdcResourceAttributes):
     daily_usage_display_minimum: float | None = None
     daily_usage_display_maximum: float | None = None
     volume_unit: WaterVolumeUnit = WaterVolumeUnit.UNKNOWN
-    requires_calibration_setup: bool = False
+    requires_calibration_setup: bool | None = None
     has_valve: bool = False
     device_model_id: int | None = None
     water_issues_count: int | None = None

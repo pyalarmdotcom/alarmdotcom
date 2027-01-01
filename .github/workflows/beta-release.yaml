@@ -8,10 +8,12 @@ on:
     branches:
       - master
       - main
+      - beta/issue-157-sign-in
   pull_request:
     branches:
       - master
       - main
+      - beta/issue-157-sign-in
 
 permissions:
   contents: read

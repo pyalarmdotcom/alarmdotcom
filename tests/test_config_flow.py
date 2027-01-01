@@ -9,9 +9,11 @@ the initial login step, all three login failure modes shown to the user
 flow's two steps.
 """
 
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import voluptuous as vol
 from homeassistant import config_entries, data_entry_flow
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
@@ -23,6 +25,7 @@ from custom_components.alarmdotcom.const import (
     CONF_ARM_CODE,
     CONF_ARM_HOME,
     CONF_ARM_NIGHT,
+    CONF_CAMERA_MOBILE_LIVE_VIEW,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL,
     CONF_OPTIONS_DEFAULT,
     CONF_OTP,
@@ -368,8 +371,9 @@ async def test_resend_code_does_not_submit_otp(
     assert "new code" in result["description_placeholders"]["resend_status"]
     assert mock_bridge.auth_controller.request_otp.await_count == 2
     mock_bridge.auth_controller.submit_otp.assert_not_awaited()
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_OTP: "123456"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_OTP: " 012345 "})
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    assert mock_bridge.auth_controller.submit_otp.await_args.kwargs["code"] == "012345"
 
 
 async def test_resend_failure_remains_on_code_form(hass, mock_bridge_class, mock_bridge):
@@ -409,7 +413,55 @@ async def test_camera_transport_option_is_offered_and_persisted(hass: HomeAssist
     schema = result["data_schema"]
     defaults = schema({"activity_poll_interval": 15, "full_state_poll_interval": 5})
     assert defaults["camera_stream_transport"] == "endToEnd"
+    assert defaults["ignore_mixed_analytics"] is False
+    assert defaults["camera_on_demand"] is False
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**defaults, "camera_stream_transport": "janus"},
+        result["flow_id"], {**defaults, "camera_stream_transport": "janus", "ignore_mixed_analytics": True, "camera_on_demand": True},
     )
     assert result["data"]["camera_stream_transport"] == "janus"
+    assert result["data"]["ignore_mixed_analytics"] is True
+    assert result["data"]["camera_on_demand"] is True
+
+
+@pytest.mark.parametrize("system_id", ["12345", "other"])
+async def test_reconfigure_preserves_system(hass, mock_bridge_class, mock_bridge, system_id):
+    """Only credentials for the same system may replace the stored credentials."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=system_id, data={**VALID_CREDS, CONF_PROVIDER: PROVIDER_TELUS})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**VALID_CREDS, CONF_PASSWORD: "replacement"},
+    )
+    assert result["reason"] == ("reconfigure_successful" if system_id == "12345" else "wrong_account")
+    assert entry.data[CONF_PROVIDER] == PROVIDER_TELUS
+    assert entry.data[CONF_PASSWORD] == ("replacement" if system_id == "12345" else VALID_CREDS[CONF_PASSWORD])
+
+
+async def test_mobile_selector_only_lists_vdb105_and_preserves_options(hass: HomeAssistant) -> None:
+    """Options use stable IDs and never offer unrelated doorbells."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="mobile-123", data=VALID_CREDS,
+                            options={CONF_CAMERA_MOBILE_LIVE_VIEW: ["vdb-1"]})
+    entry.add_to_hass(hass)
+    inventory = [
+        {"id": "vdb-1", "description": "Front door", "deviceModel": "ADC-VDB105"},
+        {"id": "other-1", "description": "Other doorbell", "deviceModel": "ADC-VDB106"},
+    ]
+    entry.runtime_data = SimpleNamespace(camera_session=MagicMock(get_camera_list=AsyncMock(return_value=inventory)))
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ARM_CODE: "", CONF_REMOVE_ARM_CODE: False},
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ARM_HOME: [], CONF_ARM_AWAY: [], CONF_ARM_NIGHT: []},
+    )
+    schema = result["data_schema"]
+    assert schema({CONF_CAMERA_MOBILE_LIVE_VIEW: ["vdb-1"]})[CONF_CAMERA_MOBILE_LIVE_VIEW] == ["vdb-1"]
+    with pytest.raises(vol.Invalid, match="other-1"):
+        schema({CONF_CAMERA_MOBILE_LIVE_VIEW: ["other-1"]})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_CAMERA_MOBILE_LIVE_VIEW: ["vdb-1"]},
+    )
+    assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_CAMERA_MOBILE_LIVE_VIEW] == ["vdb-1"]

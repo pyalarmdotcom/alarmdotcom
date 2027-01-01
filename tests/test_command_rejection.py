@@ -107,6 +107,8 @@ def _partition_controller(supported: list[ExtendedArmingOptionItems]) -> tuple[P
     options = SimpleNamespace(armed_stay=supported, armed_away=supported, armed_night=supported, disarmed=[])
     partition = SimpleNamespace(attributes=SimpleNamespace(extended_arming_options=options))
     controller.__dict__["_test_partition"] = partition
+    # This fixture bypasses initialization and has no catalog or background task lifecycle.
+    controller.__dict__["_schedule_command_checks"] = MagicMock()
     return controller, sent
 
 

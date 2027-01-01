@@ -22,6 +22,15 @@ def main() -> int:
         print("Usage: check_distribution_parity.py UPSTREAM_CHECKOUT FORK_CHECKOUT")
         return 2
     left, right = (inventory(Path(value)) for value in sys.argv[1:])
+    # These support URLs intentionally identify the installed distribution.
+    # Validate the exact expected URLs first; compare all remaining bytes.
+    for files, repo in ((left, "pyalarmdotcom/alarmdotcom"), (right, "ibasebcast/ha-alarmdotcom")):
+        base = f"https://github.com/{repo}".encode()
+        for name in ("custom_components/alarmdotcom/manifest.json", "custom_components/alarmdotcom/const.py"):
+            if base not in files[name] or base + b"/issues" not in files[name]:
+                print(f"Incorrect support URL: {repo}/{name}")
+                return 1
+            files[name] = files[name].replace(base, b"https://github.com/DISTRIBUTION")
     differences = sorted(name for name in left.keys() | right.keys() if left.get(name) != right.get(name))
     for name in differences:
         print(f"Different or missing: {name}")

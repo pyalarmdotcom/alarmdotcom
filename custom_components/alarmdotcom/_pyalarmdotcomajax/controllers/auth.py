@@ -555,13 +555,13 @@ class AuthenticationController:
                     json={"deviceName": device_name},
                     mini_response=True,
                 )
-            except Exception:
+            except Exception as error:
                 # Best-effort: don't let a trust-step failure mask a successful verification if the
                 # MFA cookie was already collected. We re-check for the cookie below.
                 log.warning(
                     "Device trust registration failed. This device may not be remembered and you "
-                    "could be prompted for OTP again on the next login.",
-                    exc_info=True,
+                    "could be prompted for OTP again on the next login (%s).",
+                    type(error).__name__,
                 )
         else:
             log.debug("Skipping device registration (no device name provided).")

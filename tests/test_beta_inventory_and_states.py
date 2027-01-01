@@ -9,7 +9,7 @@ from _pyalarmdotcomajax.models.sensor import SensorState, SensorSubtype
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 
 from custom_components.alarmdotcom.binary_sensor import device_class_fn, is_on_fn
-from custom_components.alarmdotcom.camera_api import AlarmCameraSession
+from custom_components.alarmdotcom.camera_api import AlarmCameraSession, CameraInventoryNotProvided
 
 
 async def test_concurrent_camera_discovery_shares_success():
@@ -60,3 +60,31 @@ def test_glass_break_device_class_is_compatible(subtype):
     assert device_class_fn(hub, "zone") == getattr(
         BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION,
     )
+
+
+@pytest.mark.parametrize("body", [{}, {"meta": {}}])
+async def test_optional_inventory_is_shared_but_never_authorizes_cleanup(body):
+    """Only explicit inventory data can confirm that cameras were removed."""
+    session = AlarmCameraSession("synthetic", session=MagicMock())
+    response = MagicMock(status=200)
+    response.json = AsyncMock(side_effect=[body, {"data": []}])
+    session.get = AsyncMock(return_value=response)
+    results = await asyncio.gather(*(session.get_camera_list() for _ in range(3)), return_exceptions=True)
+    assert all(isinstance(result, CameraInventoryNotProvided) for result in results)
+    session.get.assert_awaited_once()
+    assert not session.camera_inventory_complete
+    session._camera_list_failed_at -= 31
+    assert await session.get_camera_list() == []
+    assert session.camera_inventory_complete
+
+
+@pytest.mark.parametrize(("status", "body"), [(503, {}), (200, {"errors": [{}]}), (200, {"data": None})])
+async def test_camera_inventory_errors_are_retryable(status, body):
+    """Never cache failures as evidence that video is unavailable."""
+    session = AlarmCameraSession("synthetic", session=MagicMock())
+    response = MagicMock(status=status)
+    response.json = AsyncMock(return_value=body)
+    session.get = AsyncMock(return_value=response)
+    with pytest.raises((ValueError, TypeError)):
+        await session.get_camera_list()
+    assert session._camera_list_cache is None

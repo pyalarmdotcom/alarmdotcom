@@ -105,19 +105,19 @@ class SensorController(BaseController[Sensor]):
                 case ResourceEventType.Closed:
                     state = (
                         SensorState.IDLE
-                        if adc_resource.subtype == SensorSubtype.MOTION_SENSOR
+                        if adc_resource.subtype in (SensorSubtype.MOTION_SENSOR, SensorSubtype.PANEL_MOTION_SENSOR)
                         else SensorState.CLOSED
                     )
                 case ResourceEventType.Opened:
                     state = (
                         SensorState.ACTIVE
-                        if adc_resource.subtype == SensorSubtype.MOTION_SENSOR
+                        if adc_resource.subtype in (SensorSubtype.MOTION_SENSOR, SensorSubtype.PANEL_MOTION_SENSOR)
                         else SensorState.OPEN
                     )
                 case ResourceEventType.OpenedClosed:
                     state = (
                         SensorState.ACTIVE
-                        if adc_resource.subtype == SensorSubtype.MOTION_SENSOR
+                        if adc_resource.subtype in (SensorSubtype.MOTION_SENSOR, SensorSubtype.PANEL_MOTION_SENSOR)
                         else SensorState.OPEN
                     )
                 case ResourceEventType.DoorLeftOpenRestoral:
@@ -151,7 +151,7 @@ class SensorController(BaseController[Sensor]):
                     self._schedule_opened_closed_settle(
                         adc_resource.id,
                         SensorState.IDLE
-                        if adc_resource.subtype == SensorSubtype.MOTION_SENSOR
+                        if adc_resource.subtype in (SensorSubtype.MOTION_SENSOR, SensorSubtype.PANEL_MOTION_SENSOR)
                         else SensorState.CLOSED,
                         adc_resource.api_resource,
                     )

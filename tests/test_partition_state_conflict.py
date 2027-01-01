@@ -8,6 +8,7 @@ import pytest
 from _pyalarmdotcomajax.controllers import partitions
 from _pyalarmdotcomajax.models.jsonapi import Resource
 from _pyalarmdotcomajax.models.partition import PartitionState
+from _pyalarmdotcomajax.websocket.client import RawResourceEventMessage
 
 
 def snapshot(state, **attrs):
@@ -91,3 +92,49 @@ def test_night_requires_explicit_capability(options, expected):
         for group in options
     ]
     assert panel.attributes.supports_night_arming is expected
+
+
+@pytest.mark.parametrize(("event", "stale"), [
+    (PartitionState.DISARMED, PartitionState.ARMED_STAY),
+    (PartitionState.ARMED_AWAY, PartitionState.DISARMED),
+])
+async def test_snapshot_requested_inside_window_arrives_after_expiry(event, stale):
+    """Judge a slow response by request time, without extending the next poll's window."""
+    controller = partitions.PartitionController(MagicMock())
+    controller._resources["panel"] = MagicMock()
+    now = time.monotonic()
+    event_at = now - partitions.PARTITION_EVENT_CONFLICT_WINDOW_S - 1
+    controller._recent_partition_events["panel"] = (event, event_at)
+    raw = snapshot(stale)
+    try:
+        result = controller._prepare_refresh_resource(raw, now - 2)
+        assert result.attributes["state"] == PartitionState.UNKNOWN.value
+        assert result.attributes["state_conflict"]
+        assert controller._prepare_refresh_resource(raw, now) is raw
+        assert "panel" not in controller._state_rechecks
+    finally:
+        controller.cancel_state_rechecks()
+
+
+@pytest.mark.parametrize("delay", [9, 50, 91, 171, 192])
+async def test_disarm_then_cached_armed_catalog_then_confirmation(delay):
+    """Replay #576 through the event handler and the catalog consumer."""
+    controller = partitions.PartitionController(MagicMock())
+    await controller._refresh([snapshot(PartitionState.ARMED_STAY)])
+    event = MagicMock(spec=partitions.EventWSMessage)
+    event.subtype = partitions.ResourceEventType.Disarmed
+    event.full_device_id = "panel"
+
+    try:
+        await controller._base_handle_event(RawResourceEventMessage(ws_message=event))
+        assert controller["panel"].attributes.state == PartitionState.DISARMED
+        _, at = controller._recent_partition_events["panel"]
+        await controller._refresh([snapshot(PartitionState.ARMED_STAY)], fetch_started=at + delay)
+        assert controller["panel"].attributes.state_conflict
+        assert controller["panel"].attributes.state == PartitionState.UNKNOWN
+        await controller._refresh([snapshot(PartitionState.DISARMED)], fetch_started=at + delay + 1)
+        assert not controller["panel"].attributes.state_conflict
+        assert controller["panel"].attributes.state == PartitionState.DISARMED
+        assert "panel" not in controller._state_rechecks
+    finally:
+        controller.cancel_state_rechecks()

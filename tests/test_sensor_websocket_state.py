@@ -78,10 +78,11 @@ async def test_contact_sensor_opens_regardless_of_event_value(value) -> None:
 
 
 @pytest.mark.asyncio
-async def test_motion_sensor_maps_to_active_not_open() -> None:
+@pytest.mark.parametrize("subtype", [SensorSubtype.MOTION_SENSOR, SensorSubtype.PANEL_MOTION_SENSOR])
+async def test_motion_sensor_maps_to_active_not_open(subtype) -> None:
     """Motion sensors need IDLE/ACTIVE, which the class-level map cannot express."""
     controller = MagicMock(spec=SensorController)
-    resource = _sensor(SensorSubtype.MOTION_SENSOR)
+    resource = _sensor(subtype)
 
     updated = await SensorController._handle_event(
         controller, resource, _event(ResourceEventType.Opened, None)
@@ -105,8 +106,12 @@ def test_subscription_is_derived_from_the_state_map() -> None:
 
 def test_water_sensor_can_write_state() -> None:
     """It subscribed to Opened/Closed but had no way to act on them."""
+    # Confirmed in both mobile WaterSensorsMessageHandler implementations.
+    assert ResourceEventType.Opened.value == 15
+    assert ResourceEventType.Closed.value == 0
     assert WaterSensorController._event_state_map is not None
-    assert WaterSensorController._event_state_map[ResourceEventType.Opened] == SensorState.OPEN
+    assert WaterSensorController._event_state_map[ResourceEventType.Opened] == SensorState.WET
+    assert WaterSensorController._event_state_map[ResourceEventType.Closed] == SensorState.DRY
 
 
 def test_unknown_property_change_subtype_does_not_raise() -> None:

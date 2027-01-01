@@ -8,7 +8,7 @@ from _pyalarmdotcomajax.controllers.lights import LightController
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBroker, EventBrokerTopic
 from _pyalarmdotcomajax.exceptions import UnsupportedOperation
 from _pyalarmdotcomajax.websocket.client import WebSocketClient
-from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_COLOR_TEMP_KELVIN, ATTR_RGB_COLOR, ColorMode
+from homeassistant.components.light import ColorMode
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from pytest_homeassistant.common import MockConfigEntry
@@ -33,8 +33,8 @@ def test_scene_actions(packed, expected):
 
 
 @pytest.mark.parametrize(("event", "extra", "expected"), [
-    (71, "cnff=Human%2CAnimal%2CVehicle", {"person", "animal", "vehicle"}),
-    (71, "cnff=Parcel", {"package"}), (210, "category=4", {"package"}),
+    (71, "cnff=Human%2CAnimal%2CVehicle", set()),
+    (71, "cnff=Parcel", set()), (210, "category=4", {"package"}),
     (210, "category=105", {"person"}), (210, "category=102", {"vehicle"}),
     (210, "category=101", {"animal"}), (210, "category=garbage", set()),
     (302, "category=0", set()), (71, "token=private", set()),
@@ -58,8 +58,10 @@ def test_camera_analytics_debug_excludes_private_event_fields(caplog):
             id="123-45", event_type=163, extra="token=scene-secret",
         ))
     assert caplog.messages == [
-        "Camera analytics event type=71 classifications=person, vehicle source=2",
-        "Camera analytics event type=210 classifications=none",
+        "Camera analytics event type=71 classifications=none source=2 "
+        "cnff_status=mixed category_status=missing cnff_classes=person, vehicle category_classes=none",
+        "Camera analytics event type=210 classifications=none "
+        "cnff_status=missing category_status=unsupported cnff_classes=none category_classes=none",
     ]
 
 
@@ -75,6 +77,11 @@ def test_activity_parser_preserves_device_scope_without_raw_fields():
     })
     assert received == [DeviceActivityMessage(id="123-45", event_type=163, value=30001)]
     assert "never-publish-this" not in repr(received)
+    assert client._emit_device_activity({
+        "UnitId": 123, "DeviceId": 45, "EventType": 210,
+        "EventDateUtc": "2026-12-12T18:00:10Z", "QstringForExtraData": "category=1",
+    })
+    assert received[-1].event_date_utc == "2026-12-12T18:00:10Z"
     assert not client._emit_device_activity({"EventType": 163})
     assert not client._emit_device_activity({"EventType": 15, "UnitId": 123, "DeviceId": 45})
 
@@ -118,9 +125,9 @@ def test_color_capabilities_do_not_mix_brightness_with_color(rgb, white, dimmer,
 
 
 @pytest.mark.parametrize(("options", "color"), [
-    ({ATTR_RGB_COLOR: (255, 0, 128)}, {"hex_color": "#FF0080"}),
-    ({ATTR_COLOR_TEMP_KELVIN: 2700}, {"percent_warmth": 100}),
-    ({ATTR_COLOR_TEMP_KELVIN: 6500}, {"percent_warmth": 0}),
+    ({"rgb_color": (255, 0, 128)}, {"hex_color": "#FF0080"}),
+    ({"color_temp_kelvin": 2700}, {"percent_warmth": 100}),
+    ({"color_temp_kelvin": 6500}, {"percent_warmth": 0}),
 ])
 async def test_light_commands_include_selected_color(options, color):
     """Power and color changes both reach the controller."""
@@ -133,9 +140,18 @@ async def test_light_commands_include_selected_color(options, color):
 async def test_zero_brightness_turns_off_without_sending_a_color():
     """A brightness-zero command should not momentarily turn the light on."""
     controller = SimpleNamespace(turn_off=AsyncMock(), set_color=AsyncMock())
-    await control_fn(controller, "light", "turn_on", {ATTR_BRIGHTNESS: 0, ATTR_RGB_COLOR: (255, 0, 0)})
+    await control_fn(controller, "light", "turn_on", {"brightness": 0, "rgb_color": (255, 0, 0)})
     controller.turn_off.assert_awaited_once_with("light")
     controller.set_color.assert_not_awaited()
+
+
+async def test_light_brightness_and_color_service_arguments():
+    """Stable HA service keys send brightness and color without legacy constants."""
+    controller = SimpleNamespace(turn_on=AsyncMock(), set_brightness=AsyncMock(), set_color=AsyncMock())
+    await control_fn(controller, "light", "turn_on", {"brightness": 255, "rgb_color": (1, 2, 3)})
+    controller.set_brightness.assert_awaited_once_with("light", 99)
+    controller.set_color.assert_awaited_once_with("light", hex_color="#010203")
+    controller.turn_on.assert_not_awaited()
 
 
 async def test_color_put_preserves_required_device_metadata():
@@ -182,3 +198,18 @@ async def test_scene_platform_publishes_scoped_automation_events(hass, monkeypat
     broker.publish(DeviceActivityMessage(id="another-device", event_type=163, value=30001.0))
     await hass.async_block_till_done()
     assert received == [{"device_id": device.id, "resource_id": "123-45", "scene": 1, "value": "KeyPressed2x"}]
+
+
+@pytest.mark.parametrize("ignore", [True, False])
+async def test_mixed_detection_filter_is_optional(hass, ignore):
+    """Skip ambiguous combinations only for users opting into the filter."""
+    sensor = CameraDetectionSensor(SimpleNamespace(available=True), "cam", "person", ignore_mixed=ignore)
+    sensor.hass = hass
+    sensor.async_write_ha_state = MagicMock()
+    try:
+        sensor._handle_activity(DeviceActivityMessage(id="cam", event_type=71, extra="cnff=Human,Animal,Vehicle"))
+        assert not sensor.is_on
+        sensor._handle_activity(DeviceActivityMessage(id="cam", event_type=210, extra="category=0"))
+        assert sensor.is_on
+    finally:
+        sensor._stop_timer()

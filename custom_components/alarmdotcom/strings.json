@@ -41,6 +41,7 @@
             "invalid_otp": "Invalid one-time password."
         },
         "abort": {
+            "wrong_account": "These credentials belong to a different Alarm.com system. The existing entry was left unchanged.",
             "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]",
             "must_enable_2fa": "Two-factor authentication must be enabled in order to log in with this provider."
         }
@@ -76,12 +77,17 @@
                 "data": {
                     "activity_poll_interval": "Activity feed poll interval",
                     "full_state_poll_interval": "Full state refresh interval",
+                    "camera_on_demand": "Disable periodic camera token requests",
+                    "ignore_mixed_analytics": "Ignore multi-class camera alerts",
                     "camera_stream_transport": "Preferred camera transport",
+                    "camera_mobile_live_view": "ADC-VDB105 doorbells allowed to use mobile login for requested live views (additional session)",
                     "camera_token_refresh_interval": "Camera token refresh interval"
                 },
                 "data_description": {
                     "activity_poll_interval": "Seconds between activity feed polls. Uses an undocumented endpoint; raise this if you see rate limiting.",
                     "full_state_poll_interval": "Minutes between full state refreshes, a safety net for missed push events.",
+                    "camera_on_demand": "Keep startup and live-view requests, but skip scheduled token refreshes. Try this if idle cameras coincide with frequent login notifications.",
+                    "ignore_mixed_analytics": "Skip events reporting several object types together. This can also hide genuine mixed detections. Single-class events still work.",
                     "camera_stream_transport": "Prefer end-to-end for the pre-2026.11.06 behavior. Select Janus if a camera never starts with end-to-end. Uses the other transport when the preferred one is not offered.",
                     "camera_token_refresh_interval": "Minutes between WebRTC token refreshes for each camera. Lower it if streams stop working before the next refresh."
                 }
@@ -195,6 +201,22 @@
         },
         "extra_fields": {
             "value": "Value"
+        }
+    },
+    "issues": {
+        "duplicate_entry": {
+            "title": "Confirm cleanup of an unused duplicate Alarm.com entry",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Remove the unused duplicate entry?",
+                        "description": "Remove the redundant entry {duplicate} and its unused hub. Keep the working entry {owner}, including its original entity and device IDs. Check any external references to the duplicate entry before submitting. Closing this dialog leaves the entry and hub in place."
+                    }
+                },
+                "abort": {
+                    "cleanup_not_safe": "Cleanup was stopped because ownership, settings or registry references changed. Nothing further was removed. Reload the integration to reassess the duplicate."
+                }
+            }
         }
     }
 }

@@ -500,3 +500,24 @@ async def test_history_requests_one_current_snapshot_for_missed_events(tracker):
     await tracker.async_poll()
     await tracker.async_poll()
     api.request_reconcile.assert_called_once_with("contact or lock activity history")
+
+
+async def test_mechanical_failure_is_lock_scoped_and_deduplicated(tracker):
+    """A lock failure is an event, never an inferred lock state."""
+    stamp = datetime.now(UTC).isoformat()
+    tracker.hub.api.get_activity_history.return_value = [
+        _make_event("Unknown", key, stamp, None, description="Unable to Lock/Unlock (Mechanical Issue)")
+        for key in (FRONT_DOOR_ID, PATIO_DOOR_ID)
+    ]
+    events = []
+    remove = tracker.hub.hass.bus.async_listen("alarmdotcom_activity", events.append)
+    try:
+        await tracker.async_poll()
+        await tracker.async_poll()
+        await tracker.hub.hass.async_block_till_done()
+    finally:
+        remove()
+    assert len(events) == 1
+    assert events[0].data["event_type_name"] == "LockMechanicalIssue"
+    assert events[0].data["device_id"] == FRONT_DOOR_ID
+    tracker.hub.api.request_reconcile.assert_called_once()

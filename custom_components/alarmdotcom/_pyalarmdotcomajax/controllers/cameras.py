@@ -72,6 +72,16 @@ class CameraController(BaseController[Camera]):
                     payload = json.loads(text_rsp)
                     break
 
+            except TimeoutError:
+                # A transport timeout says nothing about which cameras still exist.
+                # Never keep an inventory across an authorization failure.
+                if attempt == 0:
+                    log.warning("Camera list timed out. Keeping the previous inventory until the next refresh.")
+                else:
+                    self._resources.clear()
+                    log.warning("Camera list timed out after reauthentication. Cleared previous inventory.")
+                return
+
             except aiohttp.ClientResponseError as err:
                 if err.status in (401, 403) and attempt == 0:
                     await self._bridge.login()
@@ -86,9 +96,7 @@ class CameraController(BaseController[Camera]):
 
             except json.JSONDecodeError:
                 log.warning(
-                    "Alarm.com camera list response was not valid JSON, leaving camera controller empty. "
-                    "Response: %s",
-                    text_rsp[:500],
+                    "Alarm.com camera list response was not valid JSON, leaving camera controller empty."
                 )
                 self._resources.clear()
                 return
@@ -106,8 +114,8 @@ class CameraController(BaseController[Camera]):
 
             except Exception as err:
                 log.warning(
-                    "Unexpected error while fetching camera list: %s. Leaving camera controller empty.",
-                    err,
+                    "Unexpected error while fetching camera list (%s). Leaving camera controller empty.",
+                    type(err).__name__,
                 )
                 self._resources.clear()
                 return
@@ -138,17 +146,14 @@ class CameraController(BaseController[Camera]):
                 try:
                     await self._register_or_update_resource(item, included)
                 except Exception as err:
-                    log.error("Failed to register camera resource %s: %s", item, err)
+                    log.error("Failed to register camera resource (%s); values omitted.", type(err).__name__)
         else:
             try:
                 await self._register_or_update_resource(filtered, included)
             except Exception as err:
-                log.error("Failed to register camera resource %s: %s", filtered, err)
+                log.error("Failed to register camera resource (%s); values omitted.", type(err).__name__)
 
-        log.debug(
-            "Camera controller items after refresh: %s",
-            [f"{getattr(x, 'id', None)}:{getattr(x, 'name', None)}" for x in self.items],
-        )
+        log.debug("Camera controller item count after refresh: %d", len(self.items))
 
     async def get_live_stream_info(self, id: str) -> dict[str, Any] | None:
         """Fetch live WebRTC stream information for a camera."""

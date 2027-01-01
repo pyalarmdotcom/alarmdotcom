@@ -43,6 +43,12 @@ async def async_get_webrtc_config(hass: HomeAssistant, connection: ActiveConnect
         return
 
     if not config:
+        if camera.mobile_opt_in_required is True:
+            connection.send_error(
+                msg["id"], "mobile_opt_in_required",
+                "Enable mobile live view for this ADC-VDB105 in Alarm.com integration options",
+            )
+            return
         connection.send_error(msg["id"], "stream_unavailable", "Camera stream unavailable")
         return
 

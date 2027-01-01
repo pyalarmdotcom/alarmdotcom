@@ -27,7 +27,7 @@ class TemperatureDeviceAttributes(BaseManagedDeviceAttributes[DeviceState], Gene
 
     # fmt: off
     ambient_temp: float | None = field(metadata={"description": "The current temperature reported by the device."}, default=None)
-    has_rts_issue: bool = field(metadata={"description": "Does this device have a Rts issue?"}, default=False)
+    has_rts_issue: bool | None = None
     is_paired: bool = field(metadata={"description": "Is this device paired to another?"}, default=False)
     supports_humidity: bool = field(metadata={"description": "Whether the device supports humidity."}, default=False)
     humidity_level: int | None = field(metadata={"description": "The current humidity level reported by the device."}, default=None)
@@ -200,10 +200,7 @@ class Thermostat(AdcDeviceResource[ThermostatAttributes]):
     def supported_fan_durations(self) -> list[int]:
         """Return allowed fan durations for the current desired mode."""
 
-        if not self.attributes.supported_fan_durations:
-            return []
-
-        durations = sorted(set(self.attributes.supported_fan_durations))
+        durations = sorted(set(self.attributes.supported_fan_durations or []))
         if self.attributes.supports_indefinite_fan_on and 0 not in durations:
             durations.insert(0, 0)
         return durations

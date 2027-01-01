@@ -66,7 +66,7 @@ async def async_setup_entry(
     try:
         cameras = await session.get_camera_list()
     except CameraInventoryResponseError:
-        # Scene setup is unaffected.
+        # The shared inventory reports this once; scene setup is unaffected.
         return
     except Exception as err:
         _LOGGER.warning("Doorbell discovery unavailable (%s); scene entities are unaffected.", type(err).__name__)

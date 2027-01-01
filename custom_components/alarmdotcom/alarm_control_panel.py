@@ -33,7 +33,7 @@ from .const import (
     CONF_NO_ENTRY_DELAY,
     CONF_SILENT_ARM,
 )
-from .entity import AdcControllerT, AdcEntity, AdcEntityDescription, AdcManagedDeviceT
+from .entity import AdcControllerT, AdcEntity, AdcEntityDescription, AdcManagedDeviceT, available_fn
 from .util import cleanup_orphaned_entities_and_devices
 
 if TYPE_CHECKING:
@@ -124,6 +124,15 @@ def extra_state_attributes(hub: AlarmHub, partition_id: str) -> Mapping[str, Any
         "uncleared_issues": resource.attributes.needs_clear_issues_prompt,
         "state_conflict": resource.attributes.state_conflict,
     }
+
+
+@callback
+def panel_available(hub: AlarmHub, partition_id: str) -> bool:
+    """Keep an explicit snapshot conflict visible as unknown on an otherwise available panel."""
+    resource = hub.api.managed_devices.get(partition_id)
+    if resource is not None and getattr(resource.attributes, "state_conflict", False) is True:
+        return hub.available and not resource.attributes.loading and not resource.attributes.is_malfunctioning
+    return available_fn(hub, partition_id)
 
 
 @callback
@@ -281,6 +290,7 @@ class AdcAlarmControlPanelEntityDescription(
 ENTITY_DESCRIPTIONS: list[AdcAlarmControlPanelEntityDescription] = [
     AdcAlarmControlPanelEntityDescription[pyadc.partition.Partition, pyadc.PartitionController](
         key="partitions",
+        available_fn=panel_available,
         controller_fn=lambda hub, _: hub.api.partitions,
         state_fn=state_fn,
         code_format_fn=code_format_fn,

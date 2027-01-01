@@ -24,6 +24,7 @@ for.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import deque
 from collections.abc import Callable
@@ -31,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, TypedDict
 
 import _pyalarmdotcomajax as pyadc
+from _pyalarmdotcomajax.events import CameraDetectionMessage
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
@@ -46,6 +48,7 @@ _LOGGER = logging.getLogger(__name__)
 # anything that happened while Home Assistant was offline or restarting,
 # without re-processing the account's entire activity history.
 INITIAL_LOOKBACK = timedelta(minutes=5)
+HISTORY_PAGE_SIZE = 100
 
 # Default poll interval, used until a user configures their own via the
 # options flow (see config_flow.py's ADCOptionsFlowHandler.async_step_polling).
@@ -154,6 +157,11 @@ class ActivityFeedTracker:
         """Initialize the tracker for one hub."""
 
         self.hub = hub
+        self._started_at = dt_util.utcnow()
+        self._poll_lock = asyncio.Lock()
+        self._seen_events: dict[tuple[str, ...], datetime] = {}
+        self._camera_events: dict[tuple[tuple[str, ...], int], datetime] = {}
+        self._mechanical_events: deque[tuple[str, str]] = deque(maxlen=128)
         self._reconciled_activity: deque[tuple[str, str, str]] = deque(maxlen=256)
         self._last_poll_end: datetime = dt_util.utcnow() - INITIAL_LOOKBACK
         # resource_id -> LockUnlockRecord. unlocked_by is None both when
@@ -211,6 +219,45 @@ class ActivityFeedTracker:
             self._unsub_timer = None
 
     async def async_poll(self, _now: datetime | None = None) -> None:
+        """Serialize history reads; the lookback covers a skipped overlapping tick."""
+        if self._poll_lock.locked():
+            return
+        async with self._poll_lock:
+            await self._async_poll()
+
+    @staticmethod
+    def _event_key(event: pyadc.HistoryEvent) -> tuple[str, ...]:
+        """Prefer the stable history ID, with a timestamp-scoped legacy fallback."""
+        if isinstance(event.id, str) and event.id:
+            return ("id", event.id)
+        attrs = event.attributes
+        return ("event", attrs.global_device_id, attrs.event_type_name, attrs.event_date)
+
+    def _publish_camera_detection(self, event: pyadc.HistoryEvent, now: datetime) -> None:
+        """Deliver new, explicit camera classifications without replaying startup history."""
+        attrs = event.attributes
+        classification = attrs.ov_classification
+        if type(classification) is not int or not isinstance(attrs.global_device_id, str) or not attrs.global_device_id:
+            return
+        if attrs.event_type not in (-1, 71) or attrs.event_type_name not in ("Unknown", "VideoCameraTriggered"):
+            return
+        if attrs.event_type == -1 and attrs.event_type_name == "Unknown":
+            return
+        occurred_at = dt_util.parse_datetime(attrs.event_date)
+        if occurred_at is None or occurred_at.tzinfo is None:
+            return
+        if not self._started_at <= occurred_at <= now or now - occurred_at > INITIAL_LOOKBACK:
+            return
+        key = (self._event_key(event), classification)
+        already_seen = key in self._camera_events
+        self._camera_events[key] = now
+        if already_seen:
+            return
+        self.hub.api.events.publish(CameraDetectionMessage(
+            id=attrs.global_device_id, classification=classification, occurred_at=occurred_at,
+        ))
+
+    async def _async_poll(self) -> None:
         """
         Fetch activity history since the last poll, update lock attribution, and fire curated feed events.
 
@@ -220,16 +267,36 @@ class ActivityFeedTracker:
         take down anything else in the integration.
         """
 
-        poll_start = self._last_poll_end
         poll_end = dt_util.utcnow()
+        poll_start = min(self._last_poll_end, poll_end - INITIAL_LOOKBACK)
 
         try:
-            events = await self.hub.api.get_activity_history(start_time=poll_start, end_time=poll_end)
-        except Exception:
-            _LOGGER.debug("Activity poll failed, will retry next interval.", exc_info=True)
+            events = []
+            page = 1
+            page_keys: set[tuple[tuple[str, ...], ...]] = set()
+            while True:
+                batch = await self.hub.api.get_activity_history(
+                    start_time=poll_start, end_time=poll_end, page=page, page_size=HISTORY_PAGE_SIZE,
+                )
+                keys = tuple(self._event_key(event) for event in batch)
+                if keys and keys in page_keys:
+                    _LOGGER.warning("Activity history pagination did not advance; retrying without partial delivery.")
+                    return
+                page_keys.add(keys)
+                events.extend(batch)
+                if len(batch) < HISTORY_PAGE_SIZE:
+                    break
+                page += 1
+        except Exception as err:
+            _LOGGER.debug("Activity poll failed (%s), will retry next interval.", type(err).__name__)
             return
 
         self._last_poll_end = poll_end
+        # Keep every ID still relevant to this query window. A fixed-size FIFO
+        # can evict IDs while a busy account is still returning them in overlap.
+        # Use poll_start so an outage does not expire IDs before its retry reads.
+        self._seen_events = {key: seen for key, seen in self._seen_events.items() if seen >= poll_start}
+        self._camera_events = {key: seen for key, seen in self._camera_events.items() if seen >= poll_start}
 
         known_lock_ids = {lock.id for lock in self.hub.api.locks}
         known_garage_door_ids = {door.id for door in self.hub.api.garage_doors}
@@ -240,6 +307,14 @@ class ActivityFeedTracker:
         feed_count = 0
 
         for event in events:
+            # Classification can arrive after the initial history record. Retry it
+            # before ordinary feed deduplication, and deduplicate only valid evidence.
+            self._publish_camera_detection(event, poll_end)
+            event_key = self._event_key(event)
+            already_seen = event_key in self._seen_events
+            self._seen_events[event_key] = poll_end
+            if already_seen:
+                continue
             event_type_name = event.attributes.event_type_name
 
             # History can arrive late. Never replay a historical unlock or contact
@@ -253,6 +328,20 @@ class ActivityFeedTracker:
                 if key not in self._reconciled_activity:
                     self._reconciled_activity.append(key)
                     reconcile = True
+
+            # An activity record cannot establish the current physical lock state.
+            # Require a known lock and the specific observed provider message.
+            if device_id in known_lock_ids and (
+                event_type_name == "LockMechanicalIssue"
+                or (event.attributes.description or "").strip().casefold() == "unable to lock/unlock (mechanical issue)"
+            ):
+                failure = (device_id, event.attributes.event_date)
+                if failure not in self._mechanical_events:
+                    self._mechanical_events.append(failure)
+                    self._fire_activity_event(event, event_name="LockMechanicalIssue")
+                    reconcile = True
+                    feed_count += 1
+                continue
 
             is_curated = event_type_name in ACTIVITY_FEED_EVENT_TYPES
             is_curated_garage_event = (
@@ -325,7 +414,7 @@ class ActivityFeedTracker:
         if changed or feed_count:
             self._notify_listeners()
 
-    def _fire_activity_event(self, event: pyadc.HistoryEvent, *, feed: bool = True) -> None:
+    def _fire_activity_event(self, event: pyadc.HistoryEvent, *, feed: bool = True, event_name: str | None = None) -> None:
         """
         Fire an event on Home Assistant's event bus.
 
@@ -337,17 +426,25 @@ class ActivityFeedTracker:
         attrs = event.attributes
         entry: RecentActivityEntry = {
             "description": attrs.description,
-            "event_type_name": attrs.event_type_name,
+            "event_type_name": event_name or attrs.event_type_name,
             "device_description": attrs.device_description,
             "event_date": attrs.event_date,
         }
         if feed:
-            self._recent_activity.append(entry)
+            # Overlapping history can discover an older record late. Keep the
+            # display ordered by occurrence time rather than delivery time.
+            def occurred(item: RecentActivityEntry) -> float:
+                when = dt_util.parse_datetime(item["event_date"])
+                return when.timestamp() if when is not None and when.tzinfo is not None else float("-inf")
+
+            entries = sorted([*self._recent_activity, entry], key=occurred)
+            self._recent_activity.clear()
+            self._recent_activity.extend(entries[-RECENT_ACTIVITY_MAX_LEN:])
         self.hub.hass.bus.async_fire(
             EVENT_ACTIVITY,
             {
                 "description": attrs.description,
-                "event_type_name": attrs.event_type_name,
+                "event_type_name": event_name or attrs.event_type_name,
                 "device_id": attrs.global_device_id,
                 "device_description": attrs.device_description,
                 "event_date": attrs.event_date,

@@ -5,12 +5,14 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import _pyalarmdotcomajax as pyadc
 import aiohttp
 from _pyalarmdotcomajax import AlarmBridge
+from _pyalarmdotcomajax.websocket.client import WS_CONNECT_TIMEOUT_S, WS_UPGRADE_READ_TIMEOUT_S
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -28,6 +30,7 @@ from .const import (
     PLATFORMS,
     PROVIDER_TELUS,
 )
+from .websocket_timing import create_websocket_trace_config, timed_websocket_connect
 
 log = logging.getLogger(__name__)
 
@@ -45,21 +48,18 @@ WS_MAX_RECONNECT_ATTEMPTS = 5
 # sessions out. Between two such reconnects the periodic refresh simply tries again later.
 REFRESH_AUTH_RECONNECT_MIN_INTERVAL_S = 10 * 60
 
-WS_HEARTBEAT_INTERVAL = 60  # seconds
-
 
 # Sign-in plus the first full device load. Some provider paths take tens of seconds per sign-in read (issue #157);
 # the old 10s bound turned a slow but working connection into an endless setup retry.
 INITIALIZE_TIMEOUT_S = 300
 
-class _AlarmBridgeWithHeartbeat(AlarmBridge):
-    """
-    AlarmBridge subclass that injects a WebSocket heartbeat.
+class _HAAlarmBridge(AlarmBridge):
+    """Apply HA socket policies with app-style automatic ping disabled."""
 
-    aiohttp will send a PING frame every WS_HEARTBEAT_INTERVAL seconds and
-    close the connection if no PONG is received, triggering reconnection.
-    This catches silent drops that the library's HTTP-based keep-alive misses.
-    """
+    def __init__(self, *args: Any, hass: HomeAssistant, **kwargs: Any) -> None:
+        """Retain HA's session factory for connection-specific HTTP budgets."""
+        super().__init__(*args, **kwargs)
+        self._hass = hass
 
     @contextlib.asynccontextmanager
     async def ws_connect(self, url: str, **kwargs: Any) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
@@ -67,9 +67,44 @@ class _AlarmBridgeWithHeartbeat(AlarmBridge):
             raise pyadc.NotInitialized(
                 "Cannot initiate WebSocket connection without an existing session."
             )
-        kwargs.setdefault("heartbeat", WS_HEARTBEAT_INTERVAL)
-        async with self._websession.ws_connect(url, **kwargs) as res:
-            yield res
+        if self._websession.closed or self._websession.connector is None:
+            raise pyadc.NotInitialized("Cannot initiate WebSocket connection with a closed session.")
+        # Both app clients use pingInterval=0. Keep automatic client PINGs
+        # disabled while retaining automatic PONG replies to server PINGs.
+        kwargs.setdefault("heartbeat", None)
+        kwargs.setdefault("autoping", True)
+        # Match the portal's WebSocket handshake. Use only the configured
+        # account site (including TELUS), never the token response or a path.
+        site = getattr(self, "base_url", None)
+        if isinstance(site, str) and site.startswith("https://"):
+            kwargs.setdefault("origin", f"https://{urlsplit(site).netloc}")
+        # Keep the integration's client identity consistent with token requests.
+        # Do not copy the portal's AJAX key, referrer or other request headers.
+        if "headers" not in kwargs and not self.telus:
+            request = self.build_request_headers(accept_types=None, use_ajax_key=False)
+            kwargs["headers"] = {"User-Agent": request["headers"]["User-Agent"]}
+        # ws_connect(timeout=...) controls WebSocket close/receive behavior,
+        # not HTTP connect/read deadlines. Isolate the HTTP budget in a borrowed-
+        # connector session; never mutate the shared REST session's timeout.
+        socket_session = async_create_clientsession(
+            self._hass, auto_cleanup=False, connector_owner=False,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+            cookie_jar=self._websession.cookie_jar,
+            headers=self._websession.headers,
+            auth=self._websession.auth,
+            trust_env=self._websession.trust_env,
+            trace_configs=[create_websocket_trace_config()],
+        )
+        try:
+            async with timed_websocket_connect(socket_session, url, **kwargs) as res:
+                yield res
+        finally:
+            # HA owns the shared connector. Detach only this short-lived client
+            # after its WebSocket response context has closed.
+            socket_session.detach()
 
 
 class AlarmHub:
@@ -80,7 +115,8 @@ class AlarmHub:
         self.hass: HomeAssistant = hass
         self.config_entry: ConfigEntry = config_entry
 
-        self.api = _AlarmBridgeWithHeartbeat(
+        self.api = _HAAlarmBridge(
+            hass=hass,
             username=config_entry.data[CONF_USERNAME],
             password=config_entry.data[CONF_PASSWORD],
             mfa_token=config_entry.data.get(CONF_MFA_TOKEN),
@@ -91,10 +127,15 @@ class AlarmHub:
         self.close_jobs: list[CALLBACK_TYPE] = []
         self.available: bool = True
         self._refresh_auth_failed = False
+        self.websocket_reconnections = 0
+        self.last_websocket_connection: datetime | None = None
         self._ws_dead = False
         self._reconnect_attempts: int = 0
         self._reconnect_task: asyncio.Task | None = None
         self._refresh_lock = asyncio.Lock()
+        self.fallback_requests = 0
+        self._fallback_timer: asyncio.TimerHandle | None = None
+        self._fallback_enabled = False
         self._last_refresh_auth_reconnect: float | None = None
 
     async def login(self) -> bool:
@@ -110,7 +151,7 @@ class AlarmHub:
             )
             return False
         except Exception as err:
-            log.error("Unexpected error during Alarm.com login: %s", err)
+            log.error("Unexpected error during Alarm.com login (%s).", type(err).__name__)
             return False
 
         return True
@@ -149,7 +190,7 @@ class AlarmHub:
             # Returning False here left the entry "Loaded" with no websocket, no periodic refresh and no retry
             # (async_setup_entry ignores the return value). Not-ready makes Home Assistant retry setup with backoff,
             # which is what a dropped connection or DNS failure during a reboot needs.
-            log.exception("Unexpected error during Alarm.com initialization.")
+            log.error("Unexpected error during Alarm.com initialization (%s).", type(err).__name__)
             raise ConfigEntryNotReady("Unexpected error while connecting to Alarm.com.") from err
         finally:
             if not setup_ok:
@@ -174,8 +215,15 @@ class AlarmHub:
             )
         )
 
+        self._fallback_enabled = full_state_interval_minutes == 5
         self.close_jobs.append(self.config_entry.add_update_listener(_update_listener))
 
+        self._reconnect_attempts = 0
+        return True
+
+    @callback
+    def register_system_device(self) -> None:
+        """Register the system device only after this entry has claimed ownership."""
         device_registry = dr.async_get(self.hass)
         device_registry.async_get_or_create(
             config_entry_id=self.config_entry.entry_id,
@@ -185,9 +233,6 @@ class AlarmHub:
             entry_type=dr.DeviceEntryType.SERVICE,
             model="Security System",
         )
-
-        self._reconnect_attempts = 0
-        return True
 
     @callback
     def _remove_deleted_device(self, message: pyadc.EventBrokerMessage) -> None:
@@ -206,7 +251,7 @@ class AlarmHub:
         if device is None or device.entry_type == dr.DeviceEntryType.SERVICE:
             return
 
-        log.info("Alarm.com no longer lists %s; removing device %s.", message.id, device.name_by_user or device.name)
+        log.info("Alarm.com no longer lists a device; removing its registry entry.")
         device_registry.async_remove_device(device.id)
 
     @callback
@@ -219,6 +264,20 @@ class AlarmHub:
                 pyadc.EventBrokerMessage(topic=pyadc.EventBrokerTopic.CONNECTION_EVENT)
             )
 
+    @callback
+    def _fallback_read(self) -> None:
+        """Ask for one coalesced catalog read halfway between healthy five-minute polls."""
+        self._fallback_timer = None
+        if not self._fallback_enabled or self._refresh_lock.locked() or not self.available:
+            return
+        client = self.api.ws_controller
+        if client is None or client.state != pyadc.WebSocketState.WAITING:
+            return
+        if self.api.last_refresh_errors or client.retry_delay_s is None or client.retry_delay_s < 60:
+            return
+        self.api.request_reconcile("prolonged websocket outage")
+        self.fallback_requests += 1
+
     async def _async_refresh_state(self, _now: datetime | None = None) -> None:
         """Periodically poll full state as a safety net against missed websocket events."""
         try:
@@ -230,12 +289,19 @@ class AlarmHub:
             # WebSocket reconnects, so it actually re-fetches and re-publishes state every time
             # this runs instead of being a silent no-op.
             async with self._refresh_lock:
+                if (timer := getattr(self, "_fallback_timer", None)) is not None:
+                    timer.cancel()
+                    self._fallback_timer = None
+                started = time.monotonic()
                 await self.api.refresh_all_resources()
+                if (getattr(self, "_fallback_enabled", False) and self.api.last_refresh_errors == 0
+                        and time.monotonic() - started < 60):
+                    self._fallback_timer = asyncio.get_running_loop().call_later(150, self._fallback_read)
                 self._refresh_auth_failed = False
                 self._update_availability()
         except pyadc.NotAuthorized as err:
             # 406/423: an endpoint this account may not use. The session is fine, so logging in again cannot help.
-            log.debug("Alarm.com: periodic refresh refused by Alarm.com: %s", err)
+            log.debug("Alarm.com: periodic refresh refused by Alarm.com (%s).", type(err).__name__)
         except pyadc.AuthenticationException:
             self._refresh_auth_failed = True
             self._update_availability()
@@ -253,7 +319,7 @@ class AlarmHub:
             log.warning("Alarm.com: periodic refresh failed — auth error. Will attempt reconnect.")
             await self._async_handle_ws_death()
         except Exception as err:
-            log.warning("Alarm.com: periodic refresh failed: %s", err)
+            log.warning("Alarm.com: periodic refresh failed (%s).", type(err).__name__)
 
     async def _ws_state_handler(self, message: pyadc.EventBrokerMessage) -> None:
         """Handle websocket state changes with automatic reconnect."""
@@ -272,6 +338,9 @@ class AlarmHub:
             await self._async_handle_ws_death()
 
         elif message.current_state in (pyadc.WebSocketState.CONNECTED, pyadc.WebSocketState.RECONNECTED):
+            self.last_websocket_connection = datetime.now(UTC)
+            if message.current_state == pyadc.WebSocketState.RECONNECTED:
+                self.websocket_reconnections += 1
             was_dead = self._ws_dead
             if was_dead:
                 log.info("Alarm.com websocket reconnected. Reconciling device state.")
@@ -327,7 +396,7 @@ class AlarmHub:
                 log.warning(
                     "Alarm.com: reconnect attempt %d failed: %s",
                     self._reconnect_attempts,
-                    err,
+                    type(err).__name__,
                 )
             else:
                 self._ws_dead = False
@@ -353,6 +422,10 @@ class AlarmHub:
 
     async def close(self) -> bool:
         """Close the hub and unload platforms."""
+        self._fallback_enabled = False
+        if (timer := getattr(self, "_fallback_timer", None)) is not None:
+            timer.cancel()
+            self._fallback_timer = None
         # Cancel any in-progress reconnect
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()

@@ -9,10 +9,13 @@ permissions:
 
 concurrency:
   group: beta-publish-${{ github.ref }}
-  cancel-in-progress: false
+  # A superseding explicit beta must revalidate the new head.
+  cancel-in-progress: >-
+    ${{ startsWith(github.event.head_commit.message, 'beta: publish v') }}
 
 jobs:
   validate:
+    timeout-minutes: 12
     if: >-
       startsWith(github.event.head_commit.message, 'beta: publish v')
     runs-on: ubuntu-latest
@@ -25,6 +28,12 @@ jobs:
         run: |
           python -m pip install -r requirements-dev.txt
           python -m pip install beautifulsoup4 mashumaro phonenumbers pyhumps typer click rich
+      - name: Install FFmpeg for native video regression
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
       - name: Python regression tests
         run: python -m pytest tests/ -q
       - name: Camera card regression tests

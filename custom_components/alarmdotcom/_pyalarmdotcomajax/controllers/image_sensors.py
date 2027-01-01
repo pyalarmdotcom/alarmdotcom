@@ -52,11 +52,7 @@ class ImageSensorController(BaseController[ImageSensor]):
         Updates attributes on ResourceEventType.ImageSensorUpload.
         """
 
-        log.debug(
-            "Handling event for image sensor %s: %s",
-            adc_resource.id,
-            message,
-        )
+        log.debug("Handling image sensor event; values omitted.")
 
         if (
             isinstance(message, EventWSMessage)

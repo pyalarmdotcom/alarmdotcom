@@ -18,9 +18,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.components.climate import FAN_AUTO, FAN_ON, HVACMode
+from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.alarmdotcom import _pyalarmdotcomajax as pyadc
-from custom_components.alarmdotcom.climate import set_fan_mode_fn, set_hvac_mode_fn
+from custom_components.alarmdotcom.climate import set_fan_mode_fn, set_hvac_mode_fn, set_temperature_fn
 
 FAN_CIRCULATE = "circulate"
 
@@ -98,3 +99,29 @@ async def test_fan_on_uses_shortest_supported_positive_duration(controller):
     controller.set_state.assert_awaited_once_with(
         "thermostat-1", fan_mode=pyadc.thermostat.ThermostatFanMode.ON, fan_mode_duration=60,
     )
+
+
+async def test_zero_degree_range_reaches_api(controller):
+    """Zero is a legitimate Celsius lower bound."""
+    await set_temperature_fn(controller, "zone", target_temp_low=0, target_temp_high=12)
+    controller.set_state.assert_awaited_once_with("zone", heat_setpoint=0, cool_setpoint=12)
+
+
+@pytest.mark.parametrize("fields", [
+    {"target_temp": 20, "current_hvac_mode": HVACMode.HEAT_COOL},
+    {"target_temp_low": 18},
+    {"target_temp_low": 20, "target_temp_high": 19},
+])
+async def test_ambiguous_temperature_write_is_reported(controller, fields):
+    """Do not silently return success when the requested target cannot be applied."""
+    with pytest.raises(ServiceValidationError):
+        await set_temperature_fn(controller, "zone", **fields)
+    controller.set_state.assert_not_awaited()
+
+
+async def test_indefinite_fan_without_timed_presets():
+    """Some devices support continuous fan only."""
+    device = MagicMock()
+    device.attributes.supported_fan_durations = []
+    device.attributes.supports_indefinite_fan_on = True
+    assert pyadc.thermostat.Thermostat.supported_fan_durations.fget(device) == [0]

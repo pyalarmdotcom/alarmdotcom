@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import urlencode
@@ -46,6 +46,7 @@ from _pyalarmdotcomajax.controllers.locks import LockController
 from _pyalarmdotcomajax.controllers.partitions import PartitionController
 from _pyalarmdotcomajax.controllers.sensors import SensorController
 from _pyalarmdotcomajax.controllers.systems import SystemController
+from _pyalarmdotcomajax.controllers.temperature_sensors import RemoteTemperatureSensorController
 from _pyalarmdotcomajax.controllers.thermostats import ThermostatController
 from _pyalarmdotcomajax.controllers.trouble_conditions import TroubleConditionController
 from _pyalarmdotcomajax.controllers.users import (
@@ -89,6 +90,7 @@ from _pyalarmdotcomajax.models import (
     light,
     lock,
     partition,
+    remote_temperature_sensor,
     sensor,
     system,
     thermostat,
@@ -113,6 +115,8 @@ from _pyalarmdotcomajax.models.jsonapi import (
     SuccessDocument,
 )
 from _pyalarmdotcomajax.websocket.client import (
+    WS_CONNECT_TIMEOUT_S,
+    WS_UPGRADE_READ_TIMEOUT_S,
     ConnectionEvent,
     WebSocketClient,
     WebSocketState,
@@ -166,9 +170,10 @@ __all__: tuple[str, ...] = (  # noqa: RUF022
     "user",
     "water_meter",
     "water_sensor",
+    "remote_temperature_sensor",
     "water_valve",
     # controllers
-    "AdcControllerT",
+    "RemoteTemperatureSensorController",    "AdcControllerT",
 )
 T = TypeVar("T", bound=JsonApiBaseElement)
 
@@ -275,6 +280,13 @@ class AlarmBridge:
         self._auth_controller = AuthenticationController(
             self, username, password, mfa_token
         )
+        self.last_successful_refresh: datetime | None = None
+        self.session_repair_attempts = 0
+        self.last_session_repair: datetime | None = None
+        self.last_refresh_errors = 0
+        self.has_completed_refresh = False
+        self.reconcile_failures = 0
+        self.last_successful_reconcile: datetime | None = None
         self._ws_controller = WebSocketClient(self)
 
         # Meta Resource Controllers
@@ -292,6 +304,7 @@ class AlarmBridge:
         self._partitions = PartitionController(self, self._device_catalogs)
         self._sensors = SensorController(self, self._device_catalogs)
         self._thermostats = ThermostatController(self, self._device_catalogs)
+        self._remote_temperature_sensors = RemoteTemperatureSensorController(self, self._device_catalogs)
         self._water_sensors = WaterSensorController(self, self._device_catalogs)
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
@@ -397,6 +410,8 @@ class AlarmBridge:
             if time.monotonic() < self._login_retry_at:
                 raise self._repeat_login_failure()
 
+            self.session_repair_attempts += 1
+            self.last_session_repair = datetime.now(UTC)
             log.info("Attempting to repair session.")
             token = _LOGIN_IN_PROGRESS.set(True)
             try:
@@ -548,7 +563,20 @@ class AlarmBridge:
                                     type(controller), []
                                 ).append(resource_identifier.id)
 
-        log.debug("Discovered device IDs by type: %s", device_ids_by_type)
+        # Water detectors may be advertised by either inventory source.
+        # Preserve catalog-only devices while allowing a direct read when the
+        # system advertises one omitted from the catalog's included data.
+        water_ids = set(device_ids_by_type.get(type(self._water_sensors), []))
+        for catalog in self._device_catalogs.items:
+            for relationship in (catalog.api_resource.relationships or {}).values():
+                water_ids.update(item.id for item in relationship.data_list if item.type == ResourceType.WATER_SENSOR)
+        water_ids.update(
+            item.id for item in self._device_catalogs._included_resources  # noqa: SLF001
+            if item.type == ResourceType.WATER_SENSOR
+        )
+        device_ids_by_type[type(self._water_sensors)] = sorted(water_ids)
+
+        log.debug("Discovered device counts by type: %s", {kind: len(ids) for kind, ids in device_ids_by_type.items()})
 
         # 3. Initialize device controllers with discovered device IDs (or empty list)
         init_tasks = []
@@ -644,8 +672,8 @@ class AlarmBridge:
                     )
                     await self._lights._refresh(pre_fetched=light_resources)  # noqa: SLF001
                     log.info("ID-scoped light discovery registered %d lights.", len(self._lights.items))
-                except Exception:
-                    log.exception("ID-scoped light discovery failed.")
+                except Exception as error:
+                    log.warning("ID-scoped light discovery failed (%s).", type(error).__name__)
             else:
                 # Preserve unscoped discovery for accounts where it works.
                 # Some providers return HTTP 423, which is nonfatal.
@@ -684,6 +712,10 @@ class AlarmBridge:
             return
 
         results = await asyncio.gather(*refresh_tasks, return_exceptions=True)
+        self.last_refresh_errors = sum(isinstance(result, Exception) for result in results)
+        self.has_completed_refresh = True
+        if not self.last_refresh_errors:
+            self.last_successful_refresh = datetime.now(UTC)
 
         # One controller failing must not stop the others, but an authentication failure has to reach the
         # caller: it is how the hub learns that the session cannot be repaired and reauthentication is needed.
@@ -732,8 +764,10 @@ class AlarmBridge:
 
             try:
                 await self._device_catalogs._refresh()  # noqa: SLF001
+                self.last_successful_reconcile = datetime.now(UTC)
             except Exception as err:
                 # Do not log response bodies or account identifiers.
+                self.reconcile_failures += 1
                 log.warning("Alarm.com device reconciliation failed (%s); device data may be stale.", type(err).__name__)
                 # Preserve any new request queued during this failed fetch.
                 if not self._reconcile_requested:
@@ -830,6 +864,11 @@ class AlarmBridge:
     def systems(self) -> SystemController:
         """Get the system controller."""
         return self._systems
+
+    @property
+    def remote_temperature_sensors(self) -> RemoteTemperatureSensorController:
+        """Get the read-only remote temperature sensor controller."""
+        return self._remote_temperature_sensors
 
     @property
     def thermostats(self) -> ThermostatController:
@@ -970,12 +1009,14 @@ class AlarmBridge:
     async def close(self) -> None:
         """Close connection and cleanup."""
 
-        self._ws_controller.stop()
+        await self._ws_controller.async_stop()
         self._partitions.cancel_state_rechecks()
 
-        if self._reconcile_task is not None and not self._reconcile_task.done():
+        if self._reconcile_task is not None and self._reconcile_task is not asyncio.current_task():
             self._reconcile_task.cancel()
+            await asyncio.gather(self._reconcile_task, return_exceptions=True)
         self._reconcile_task = None
+        await self.events.async_stop()
 
         if self._websession:
             if self._session_factory is None:
@@ -1130,8 +1171,23 @@ class AlarmBridge:
 
         # Don't generate/use GET/POST request headers. WebSocket connection uses token in place of cookies, etc.
 
-        async with self._websession.ws_connect(url, **kwargs) as res:
-            yield res
+        if self._websession.closed or self._websession.connector is None:
+            raise NotInitialized("Cannot initiate WebSocket connection with a closed session.")
+        # Isolate HTTP phase budgets without changing concurrent REST requests.
+        socket_session = aiohttp.ClientSession(
+            connector=self._websession.connector, connector_owner=False,
+            cookie_jar=self._websession.cookie_jar, headers=self._websession.headers,
+            auth=self._websession.auth, trust_env=self._websession.trust_env,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+        )
+        try:
+            async with socket_session.ws_connect(url, **kwargs) as res:
+                yield res
+        finally:
+            socket_session.detach()
 
     @overload
     async def request(

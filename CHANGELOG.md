@@ -1,3 +1,38 @@
+## 2026.12.31 (stable)
+
+- Promote the tested 2026.12.31b0 candidate and all changes since 2026.12.16, including catalog ordering, panel conflict reconciliation, battery summary updates, WebSocket session protection, camera recovery, opt-in experimental SkyBell streaming, guarded duplicate repairs and light deprecation fixes.
+- Thank @Wheemer, @wsorenson, @tshow, Dependabot and the community testers; see the [release notes](release-notes/2026.12.31.md) for PR attribution, upgrade guidance and unresolved limitations.
+- Restore distribution-specific README badges, installation paths and issue-reporting links.
+
+## 2026.12.31b0 (beta)
+
+- Adapt @Wheemer's [#254](https://github.com/ibasebcast/ha-alarmdotcom/pull/254): rescan failed duplicate entries after startup, recognize a unique loaded registry owner, and surface blocked cleanup as a Repair without bypassing confirmation or reference checks. Ignore only transient MFA metadata when comparing account configuration and reject ambiguous owners or systems.
+- Add regression cases for different providers, competing systems and multiple loaded owners. Includes all 2026.12.30b3 fixes.
+- [Release notes](release-notes/2026.12.31b0.md)
+
+## 2026.12.30b3 (beta)
+
+- Avoid deprecated Home Assistant light service constants for brightness, RGB and color temperature while retaining the existing service keys and compatibility minimum.
+- Add regression coverage for combined brightness and RGB commands; retain existing color and zero-brightness coverage.
+- Includes all 2026.12.30b2 changes. [Release notes](release-notes/2026.12.30b3.md)
+
+## 2026.12.30b2 (beta)
+
+- Adapt @Wheemer’s #249 and #250: explicit provider normal status for unmonitored freeze zones, environmental inventory even when empty, and duplicate repair discovery with registry safety checks.
+- Adapt @Wheemer’s #247 native SRTP/RTSP H.264 relay for explicitly opted-in ADC-VDB105 devices via standard Home Assistant live view. Requires FFmpeg. Synthetic encrypted input and local frame decoding tested; physical SkyBell connectivity still needs validation. The WebRTC card remains WebRTC-only, and explicit offline responses do not launch a mobile session.
+
+
+- [Release notes](release-notes/2026.12.30b2.md)
+
+## 2026.12.30b1
+
+- Add opt-in mobile WebRTC for ADC-VDB105 live views when the website has no supported stream. Thanks to @Wheemer for PR #247.
+
+## 2026.12.30b0
+
+- Preserve provider event token query fields and distinguish missing freeze-zone states from explicit rest/open status.
+- Request the APK 900-second Janus relay lifetime and reload the bundled camera card with a versioned resource URL.
+
 # Development history and maintenance transition
 
 **November 2026:** The original Alarm.com for Home Assistant integration is being actively revived. This modernization branch starts from the maintained v4 codebase developed by [@ibasebcast](https://github.com/ibasebcast) since March 2026, with the support of original maintainer [@elahd](https://github.com/elahd). We also thank [@uvjustin](https://github.com/uvjustin) for foundational development and all prior contributors.
@@ -8,15 +43,59 @@
 
 ---
 
+## 2026.12.20b0 (beta)
+
+- Expose cached account health, camera source numbers and detection classifications. Test against Home Assistant 2026.12.2.
+- [Release notes](release-notes/2026.12.20b0.md)
+
+## 2026.12.19b0 (beta)
+
+- Preserve populated hub ownership, offer confirmed duplicate repairs, defer one stale thermostat reading and report WebSocket recovery after extended retries.
+- [Release notes](release-notes/2026.12.19b0.md)
+
+## 2026.12.18b0 (beta)
+
+- Thanks to @Wheemer for frozen WebRTC recovery and fresh native MJPEG viewer URLs (#232 and #233). WebSocket retry warnings now report the last failing stage and exception class.
+- [Release notes](release-notes/2026.12.18b0.md)
+
+## 2026.12.17b0 (beta)
+
+- Include stable 2026.12.16 fixes, duplicate hub prevention, legacy MJPEG playback, WebSocket recovery, refresh diagnostics and camera retry improvements. Thanks to @Wheemer, @thrundle-1701 and @southpas1966.
+- [Release notes](release-notes/2026.12.17b0.md)
+
 ## 2026.12.16
 
 - Register the shared camera card once during concurrent setup. Thanks to @thrundle-1701 for [#595](https://github.com/pyalarmdotcom/alarmdotcom/pull/595).
 - [Release notes](release-notes/2026.12.16.md)
 
+## 2026.12.15b0 (beta)
+
+- Merge @Wheemer's setup/water discovery, thermostat commands and remote temperature/humidity sensor contributions (#221, #225, #226).
+- [Release notes](release-notes/2026.12.15b0.md)
+
 ## 2026.12.14
 
 - Share camera inventory failures and handle successful omitted video inventories without startup warnings or entity removal (#587). Thanks @Wheemer and @owine.
 - [Release notes](release-notes/2026.12.14.md)
+
+## 2026.12.13b2 (beta)
+
+- Distinguish optional camera inventory omissions from empty results and errors, including the reported included/meta-only envelope (thanks @Wheemer and @owine; #218, upstream #587).
+- Use per-event camera analytics classifications rather than notification filters (thanks @Wheemer; #219, #195).
+- Distinguish Moen Flo inline shutoff issue status from moisture detection (thanks @Wheemer; #220, #189).
+- [Testing instructions, contributor credit and limitations](release-notes/2026.12.13b2.md)
+
+## 2026.12.13b1 (beta)
+
+- Share camera session recovery (thanks @Wheemer for #217) and handle empty video responses.
+- Correct panel motion events, add credential reconfiguration and improve verification code handling.
+- [Testing instructions, credit and limitations](release-notes/2026.12.13b1.md)
+
+## 2026.12.13b0 (beta)
+
+- Improve camera transport selection and add optional controls for scheduled token requests and mixed analytics.
+- Detect matching mechanical lock failures, improve thermostat writes and expose connection and temperature inventory diagnostics.
+- [Testing instructions, credit and limitations](release-notes/2026.12.13b0.md)
 
 ## 2026.12.12
 

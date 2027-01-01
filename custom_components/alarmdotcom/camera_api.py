@@ -7,12 +7,22 @@ import json
 import logging
 from enum import Enum
 from time import monotonic
+from typing import Any
 
 import aiohttp
 from _pyalarmdotcomajax import AlarmBridge
 from _pyalarmdotcomajax.const import TELUS_URL_BASE
 from bs4 import BeautifulSoup
 from yarl import URL
+
+from .mobile_video import (
+    MobileVideoClient,
+    first_playable_endpoint,
+    first_webrtc_endpoint,
+    summarize_live_video_stream,
+    webrtc_config_from_mobile,
+)
+from .native_relay import NativeH264Relay
 
 URL_BASE = "https://www.alarm.com/"
 API_URL_BASE = URL_BASE + "web/api/"
@@ -104,6 +114,21 @@ def _redact_stream_info(body: dict) -> dict:
 
 
 
+def validated_mjpeg_url(value: Any) -> URL | None:
+    """Allow only the HTTPS web proxy endpoint evidenced in issue #592."""
+    if not isinstance(value, str) or not value or any(ord(char) < 32 for char in value):
+        return None
+    try:
+        url = URL(value, encoded=True)
+        if (url.scheme == "https" and url.host == "legacyvideostream-na01.devicetask.com"
+                and url.port == 443 and url.user is None and url.password is None
+                and url.raw_path == "/ProxyLiveVideoMobile.ashx" and not url.fragment):
+            return url
+    except ValueError:
+        pass
+    return None
+
+
 class OtpType(Enum):
     """MFA types supported by Alarm.com."""
 
@@ -162,6 +187,54 @@ class CameraInventoryNotProvided(CameraInventoryResponseError):
         return "Camera inventory was not provided"
 
 
+# Alarm.com web client, VideoSourceError.ts and video-source.ts.
+# Only expose known live-video labels. The provider may add codes over time.
+LIVE_VIDEO_ERRORS = {
+    1: "device_not_found",
+    2: "device_not_connected",
+    3: "live_stream_connection_failed",
+    4: "stream_disconnected",
+    5: "live_stream_timeout",
+    6: "no_permissions",
+    14: "stream_not_available",
+    17: "webrtc_ice_negotiation_failed",
+    19: "autoplay_failed",
+    20: "stun_reconnection_failed",
+    24: "data_usage_critical",
+}
+
+
+def summarize_website_stream(body: Any) -> dict[str, Any]:
+    """Return a log-safe summary of a website live-video document."""
+    if not isinstance(body, dict):
+        return {"document": type(body).__name__}
+    raw_data = body.get("data")
+    data = raw_data if isinstance(raw_data, dict) else {}
+    raw_attrs = data.get("attributes")
+    attrs = raw_attrs if isinstance(raw_attrs, dict) else {}
+    included = [
+        item.get("type")
+        for item in body.get("included") or []
+        if isinstance(item, dict) and item.get("type")
+    ]
+    return {
+        "has_attributes": bool(attrs),
+        "attribute_keys": sorted(str(key) for key in attrs),
+        "isMjpeg": attrs.get("isMjpeg"),
+        "has_janus_gateway": bool(attrs.get("janusGatewayUrl")),
+        "has_janus_token": bool(attrs.get("janusToken")),
+        "errorEnum": attrs.get("errorEnum"),
+        "included_types": included,
+    }
+
+
+def live_video_error(code: Any) -> str:
+    """Describe an empty stream without inferring a cause from a missing code."""
+    if type(code) is not int or code == 0:
+        return "no_supported_stream"
+    return LIVE_VIDEO_ERRORS.get(code, "unknown_video_error")
+
+
 class AlarmCameraSession:
     """Manages an authenticated Alarm.com HTTP session for camera/WebRTC access."""
 
@@ -202,10 +275,16 @@ class AlarmCameraSession:
         # the AlarmBridge single-flight fix in _pyalarmdotcomajax/__init__.py.
         self._login_lock = asyncio.Lock()
         self._login_generation = 0
+        self.camera_identity_checks = 0
+        self.stream_failures: dict[str, str] = {}
         self._replacement_session: AlarmCameraSession | None = None
         # Concurrent platform setup shares one successful camera inventory.
         self._camera_list_lock = asyncio.Lock()
         self._camera_list_cache: list[dict] | None = None
+        self._mobile_client: MobileVideoClient | None = None
+        self._mobile_streams: dict[str, dict] = {}
+        self._mobile_retry_after: dict[str, float] = {}
+        self._native_relays: dict[str, NativeH264Relay] = {}
         self._camera_list_cached_at = 0.0
         self.camera_inventory_complete = False
         self._camera_list_failure: CameraInventoryResponseError | None = None
@@ -255,6 +334,7 @@ class AlarmCameraSession:
         async with self._login_lock:
             if self._bridge is not None:
                 if prior_generation == self._login_generation:
+                    self.camera_identity_checks += 1
                     await self._bridge.get(path="identities/", id=None)
                     self._sync_bridge_session()
                     self._login_generation += 1
@@ -701,17 +781,52 @@ class AlarmCameraSession:
         url = attributes.get("url")
         return url if isinstance(url, str) and url else None
 
-    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd") -> dict | None:
+    async def _get_stream_document(self, camera_id: str) -> Any:
+        """Read stream metadata and release the authenticated API response."""
+        resp = await self.get(
+            f"{self.api_url}video/videoSources/liveVideoHighestResSources/{camera_id}"
+        )
+        try:
+            return await resp.json()
+        finally:
+            resp.release()
+
+    async def get_mjpeg_url(self, camera_id: str) -> URL | None:
+        """Get a fresh validated web proxy URL, without caching signed credentials."""
+        body = await self._get_stream_document(camera_id)
+        data = body.get("data") if isinstance(body, dict) else None
+        attrs = data.get("attributes") if isinstance(data, dict) else None
+        if not isinstance(attrs, dict) or attrs.get("isMjpeg") is not True:
+            return None
+        return validated_mjpeg_url(attrs.get("proxyUrl"))
+
+    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd", allow_mobile: bool = False, allow_native: bool = False) -> dict | None:
         """
         Fetch WebRTC config for a camera.
 
         Important: do not swallow ClientResponseError here.
         camera.py needs 401/403 to bubble up so it can retry auth.
         """
-        resp = await self.get(
-            f"{self.api_url}video/videoSources/liveVideoHighestResSources/{camera_id}"
-        )
-        body = await resp.json()
+        # Do not let an earlier unsupported result mask a later auth/offline failure.
+        self.stream_failures.pop(camera_id, None)
+        try:
+            body = await self._get_stream_document(camera_id)
+        except aiohttp.ClientResponseError as err:
+            if err.status in (401, 403):
+                raise
+            _LOGGER.warning(
+                "Website live stream request failed for camera %s (HTTP %s)",
+                camera_id,
+                err.status,
+            )
+            raise
+        except Exception as err:
+            _LOGGER.warning(
+                "Website live stream request failed for camera %s (%s)",
+                camera_id,
+                type(err).__name__,
+            )
+            raise
 
         # Stream responses contain short-lived authentication secrets. Never
         # emit raw responses, even when DEBUG logging is explicitly enabled.
@@ -721,11 +836,29 @@ class AlarmCameraSession:
                 camera_id,
             )
 
-        top_attrs = body.get("data", {}).get("attributes", {})
+        self.stream_failures.pop(camera_id, None)
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
+            _LOGGER.warning(
+                "Website live stream for camera %s has no attributes: %s",
+                camera_id,
+                summarize_website_stream(body),
+            )
+            mobile = await self.get_mobile_stream_info(camera_id, **({"allow_native": True} if allow_native else {})) if allow_mobile else None
+            if mobile is not None:
+                return mobile
+            self.stream_failures[camera_id] = "missing_stream_attributes"
+            return None
+        top_attrs = data["attributes"]
+        if top_attrs.get("isMjpeg") is True and validated_mjpeg_url(top_attrs.get("proxyUrl")) is not None:
+            # The signed URL stays server-side and is refreshed for each viewer.
+            return {"streamType": "mjpeg"}
         ice_servers_s = top_attrs.get("iceServers")
 
         try:
-            ice_servers = json.loads(ice_servers_s) if ice_servers_s else []
+            ice_servers = json.loads(ice_servers_s) if isinstance(ice_servers_s, str) else ice_servers_s
+            if not isinstance(ice_servers, list):
+                ice_servers = []
         except Exception as err:
             _LOGGER.warning(
                 "Failed to parse iceServers for camera %s: %s",
@@ -734,12 +867,16 @@ class AlarmCameraSession:
             )
             ice_servers = []
 
-        included = body.get("included", [])
+        included = [item for item in body.get("included") or [] if isinstance(item, dict)
+                    and isinstance(item.get("attributes"), dict)]
 
         # Preserve the pre-2026.11.06 transport by default (#177), while letting
         # accounts affected by #172 prefer Janus without editing source files.
         end_to_end = next((item for item in included
-                           if item.get("type") == "video/videoSources/endToEndWebrtcConnectionInfo"), None)
+                           if item.get("type") == "video/videoSources/endToEndWebrtcConnectionInfo"
+                           and all(item["attributes"].get(key) for key in (
+                               "cameraAuthToken", "signallingServerUrl", "signallingServerToken"
+                           ))), None)
         has_janus = bool(top_attrs.get("janusGatewayUrl") and top_attrs.get("janusToken"))
         if end_to_end is not None and (preferred_transport != "janus" or not has_janus):
             config = dict(end_to_end.get("attributes", {}))
@@ -793,6 +930,9 @@ class AlarmCameraSession:
                 "proxyUrl": top_attrs.get("proxyUrl"),
                 "iceServers": ice_servers,
             }
+            timeout = top_attrs.get("proxyStreamTimeoutTime")
+            if type(timeout) is int and 0 < timeout <= 900:
+                config["proxyStreamTimeoutTime"] = timeout
             _LOGGER.debug(
                 "Found Janus proxy WebRTC config for camera %s (streamId=%s)",
                 camera_id,
@@ -800,23 +940,102 @@ class AlarmCameraSession:
             )
             return config
 
-        _LOGGER.debug(
-            "No WebRTC config found for camera %s. "
-            "errorEnum=%s, isMjpeg=%s, janusGatewayUrl=%s, "
-            "janusToken=%s, proxyUrl=%s. "
-            "included types: %s. Top-level keys: %s",
+        _LOGGER.warning(
+            "Website live stream for camera %s has no playable WebRTC, Janus, or MJPEG source: %s",
             camera_id,
-            top_attrs.get("errorEnum"),
-            top_attrs.get("isMjpeg"),
-            "set" if top_attrs.get("janusGatewayUrl") else "empty",
-            "set" if top_attrs.get("janusToken") else "empty",
-            "set" if top_attrs.get("proxyUrl") else "empty",
-            [inc.get("type") for inc in included],
-            list(top_attrs.keys()),
+            summarize_website_stream(body),
         )
+        if top_attrs.get("errorEnum") in (2, "2"):
+            self.stream_failures[camera_id] = "device_not_connected"
+            return None
+        mobile = await self.get_mobile_stream_info(camera_id, **({"allow_native": True} if allow_native else {})) if allow_mobile else None
+        if mobile is not None:
+            return mobile
+        self.stream_failures[camera_id] = (
+            "mobile_opt_in_available"
+            if not allow_mobile and top_attrs.get("errorEnum") == 0
+            else live_video_error(top_attrs.get("errorEnum"))
+        )
+        _LOGGER.debug("No supported video configuration (%s).", self.stream_failures[camera_id])
         return None
+
+    def _camera_is_doorbell(self, camera_id: str) -> bool:
+        for camera in self._camera_list_cache or []:
+            if str(camera.get("id")) == str(camera_id):
+                return camera.get("isDoorbellCamera") is True
+        return True
+
+    async def get_mobile_stream_info(self, camera_id: str, *, allow_native: bool = False) -> dict | None:
+        """Fetch the APK GetLiveVideoStream source when the website document is empty."""
+        if monotonic() < self._mobile_retry_after.get(camera_id, 0):
+            return None
+        if self._mobile_client is None:
+            self._mobile_client = MobileVideoClient(self)
+        doorbell = self._camera_is_doorbell(camera_id)
+        try:
+            parsed = await self._mobile_client.get_live_video_stream(
+                camera_id, doorbell=doorbell
+            )
+        except Exception as err:
+            self._mobile_retry_after[camera_id] = monotonic() + 300
+            _LOGGER.warning(
+                "Mobile live stream request failed for camera %s (%s)",
+                camera_id,
+                type(err).__name__,
+            )
+            return None
+        self._mobile_streams[camera_id] = {"doorbell": doorbell}
+        summary = summarize_live_video_stream(parsed)
+        endpoint = first_playable_endpoint(parsed) if allow_native else first_webrtc_endpoint(parsed)
+        if endpoint is None:
+            self._mobile_retry_after[camera_id] = monotonic() + 300
+            self.stream_failures[camera_id] = "mobile_no_playable_endpoint"
+            _LOGGER.warning(
+                "Mobile live stream for camera %s returned no playable endpoint: %s",
+                camera_id,
+                summary,
+            )
+            return None
+        if endpoint.get("type") == "webrtc":
+            return webrtc_config_from_mobile(endpoint)
+        relay = NativeH264Relay()
+        try:
+            previous = self._native_relays.pop(camera_id, None)
+            if previous is not None:
+                await previous.stop()
+            if endpoint["type"] == "srtp":
+                await relay.start_srtp(endpoint)
+            else:
+                await relay.start_rtsp(endpoint["rtspurl"])
+        except Exception as err:
+            await relay.stop()
+            await self.stop_mobile_stream(camera_id)
+            self._mobile_retry_after[camera_id] = monotonic() + 300
+            self.stream_failures[camera_id] = "mobile_native_relay_failed"
+            _LOGGER.warning("Mobile native relay failed (%s)", type(err).__name__)
+            return None
+        self._native_relays[camera_id] = relay
+        return {"streamType": "nativeH264"}
+
+    def get_native_stream_url(self, camera_id: str) -> str | None:
+        """Return a private local source, never the provider's URL."""
+        relay = self._native_relays.get(camera_id)
+        return relay.url if relay is not None else None
+
+    async def stop_mobile_stream(self, camera_id: str) -> None:
+        """Stop a mobile live stream started for this camera."""
+        relay = self._native_relays.pop(camera_id, None)
+        if relay is not None:
+            await relay.stop()
+        info = self._mobile_streams.pop(camera_id, None) or {}
+        if self._mobile_client is not None and info:
+            await self._mobile_client.end_live_stream(
+                camera_id, doorbell=bool(info.get("doorbell", True))
+            )
 
     async def close(self) -> None:
         """Close the HTTP session only if we own it."""
+        for camera_id in list(self._mobile_streams):
+            await self.stop_mobile_stream(camera_id)
         if self._owns_session and self.session and not self.session.closed:
             await self.session.close()

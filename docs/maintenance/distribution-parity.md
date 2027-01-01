@@ -2,7 +2,7 @@
 
 The official source of record is [pyalarmdotcom/alarmdotcom](https://github.com/pyalarmdotcom/alarmdotcom), default branch `master`. [ibasebcast/ha-alarmdotcom](https://github.com/ibasebcast/ha-alarmdotcom), default branch `main`, remains a supported distribution for existing users. Neither channel requires users to switch repositories.
 
-For each release, integrate and test the same runtime source, tests, bundled card, changelog and version-specific release notes in both repositories. Repository-specific installation instructions and GitHub badges may differ. Compare the release candidate trees with:
+For each release, integrate and test the same runtime source, tests, bundled card, changelog and version-specific release notes in both repositories. Repository-specific installation instructions, GitHub badges, manifest documentation and issue URLs, and startup issue links differ intentionally. The parity checker validates and normalizes those exact distribution URLs before comparing runtime content. Compare the release candidate trees with:
 
 ```sh
 python scripts/check_distribution_parity.py /path/to/alarmdotcom /path/to/ha-alarmdotcom

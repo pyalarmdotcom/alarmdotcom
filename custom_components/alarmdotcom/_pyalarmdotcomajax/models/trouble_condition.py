@@ -73,6 +73,7 @@ class TroubleConditionType(Enum):
 
     UNKNOWN = -1
 
+    PanelFreezeAlarm = 5
     SensorMalfunction = 12
     ACFailure = 14
     SensorLowBattery = 15
@@ -82,6 +83,7 @@ class TroubleConditionType(Enum):
     WaterAlert = 50
     AlarmInMemory = 53
     SmokeSensorReset = 57
+    FreezeSensorTrouble = 67
     BatteryCharging = 69
     SmallLeak = 95
     MediumLeak = 96

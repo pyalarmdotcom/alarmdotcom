@@ -98,6 +98,7 @@ class PartitionController(BaseController[Partition]):
         """Track actual partition events separately from general resource updates."""
         super().__init__(*args, **kwargs)
         self._recent_partition_events: dict[str, tuple[PartitionState, float]] = {}
+        self._command_checks: dict[str, asyncio.Task[None]] = {}
         self._state_rechecks: dict[str, asyncio.Task] = {}
 
     async def _handle_event(self, adc_resource: Partition, message: BaseWSMessage) -> Partition:
@@ -120,8 +121,13 @@ class PartitionController(BaseController[Partition]):
         if event is None or self.get(resource.id) is None:
             return resource
         state, event_at = event
-        if time.monotonic() - event_at >= PARTITION_EVENT_CONFLICT_WINDOW_S:
+        # A request sent during the conflict window may finish after it expires.
+        # Only a new sample requested after expiry should retire the guard.
+        requested_at = fetch_started if fetch_started is not None else time.monotonic()
+        if requested_at - event_at >= PARTITION_EVENT_CONFLICT_WINDOW_S:
             self._recent_partition_events.pop(resource.id, None)
+            if task := self._state_rechecks.pop(resource.id, None):
+                task.cancel()
             return resource
         # Do not suppress alarm indicators, transitions, or an unknown report.
         reported = PartitionState(resource.attributes.get(ATTR_STATE))
@@ -163,6 +169,9 @@ class PartitionController(BaseController[Partition]):
 
     def cancel_state_rechecks(self) -> None:
         """Stop delayed checks when the bridge closes."""
+        for task in self._command_checks.values():
+            task.cancel()
+        self._command_checks.clear()
         for task in self._state_rechecks.values():
             task.cancel()
         self._state_rechecks.clear()
@@ -170,6 +179,8 @@ class PartitionController(BaseController[Partition]):
 
     async def _unregister_resource(self, resource_id: str) -> None:
         """Forget observations for a removed partition."""
+        if pending := self._command_checks.pop(resource_id, None):
+            pending.cancel()
         self._recent_partition_events.pop(resource_id, None)
         if task := self._state_rechecks.pop(resource_id, None):
             task.cancel()
@@ -369,6 +380,32 @@ class PartitionController(BaseController[Partition]):
             log.debug("Alarm.com declined %s with force bypass; retrying once without it.", command.value)
             msg_body.pop(ARMOPT_BYPASS_SENSORS)
             await self._send_command(id, command.value, msg_body)
+
+        self._schedule_command_checks(id, state)
+
+    def _schedule_command_checks(self, resource_id: str, target: PartitionState) -> None:
+        """Replace checks for an older command on the same partition."""
+        if pending := self._command_checks.pop(resource_id, None):
+            pending.cancel()
+        self._command_checks[resource_id] = asyncio.create_task(self._check_command(resource_id, target))
+
+    async def _check_command(self, resource_id: str, target: PartitionState) -> None:
+        """Request debounced catalog reads only. Never replay a command or infer success."""
+        try:
+            # First read at about one second including debounce. Later reads
+            # retain the normal shared debounce and cover a typical exit delay.
+            for index, delay in enumerate((0.5, 4.5, 10, 15, 35)):
+                await asyncio.sleep(delay)
+                partition = self.get(resource_id)
+                if partition is None or partition.attributes.state == target:
+                    return
+                if index == 0:
+                    self._request_reconcile("partition command follow-up", delay_s=0.5)
+                else:
+                    self._request_reconcile("partition command follow-up")
+        finally:
+            if self._command_checks.get(resource_id) is asyncio.current_task():
+                self._command_checks.pop(resource_id, None)
 
     @cli_action()
     async def change_sensor_bypass(

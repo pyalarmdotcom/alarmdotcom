@@ -237,7 +237,7 @@ async def test_an_outage_while_submitting_credentials_is_not_a_wrong_password(er
 
 async def test_the_websocket_keeps_reconnecting_past_25_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     """It used to stop for good after 25, with nothing to restart it."""
-    monkeypatch.setattr(ws_client.random, "random", lambda: 0.0)  # no backoff in the test
+    monkeypatch.setattr(WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))  # no backoff in the test
 
     client = WebSocketClient(MagicMock())
     attempts_seen = asyncio.Event()
@@ -266,9 +266,8 @@ async def test_a_stalled_rotation_takes_the_reconnect_path(
     """Report which stage stalled and reconnect after a failed planned rotation."""
     monkeypatch.setattr(ws_client, "WS_TOKEN_LIFETIME_S", 0.01)
     monkeypatch.setattr(ws_client, "WS_TOKEN_FETCH_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(ws_client, "WS_CONNECT_TIMEOUT_S", 0.05)
     caplog.set_level("DEBUG", logger=ws_client.__name__)
-    monkeypatch.setattr(ws_client.random, "random", lambda: 0.0)
+    monkeypatch.setattr(WebSocketClient, "_retry_delay", staticmethod(lambda _attempts: 0))
 
     bridge = MagicMock()
     token_calls = 0
@@ -286,7 +285,8 @@ async def test_a_stalled_rotation_takes_the_reconnect_path(
     @contextlib.asynccontextmanager
     async def fake_ws_connect(_url: str, **_kwargs: Any) -> Any:
         if token_calls == 2 and stage == "handshake":
-            await asyncio.sleep(3600)
+            async with asyncio.timeout(0.05):
+                await asyncio.sleep(3600)
         yield MagicMock(close_code=None)
 
     bridge.get = fake_get
@@ -339,11 +339,11 @@ async def test_a_network_error_during_setup_is_retried(hass: HomeAssistant) -> N
 
     with (
         patch(
-            "custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat.initialize",
+            "custom_components.alarmdotcom.hub._HAAlarmBridge.initialize",
             AsyncMock(side_effect=aiohttp.ServerDisconnectedError()),
         ),
         patch(
-            "custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat.start_event_monitoring",
+            "custom_components.alarmdotcom.hub._HAAlarmBridge.start_event_monitoring",
             AsyncMock(),
         ),
         patch(
@@ -475,3 +475,35 @@ async def test_telus_identity_read_preserves_provider_url_and_headers(*, first_t
         assert "headers" not in call.kwargs
         assert "use_default_headers" not in call.kwargs
         assert "use_mfa_cookie" not in call.kwargs
+
+
+async def test_only_the_surviving_connection_reports_reconnected() -> None:
+    """A quick second reconnect must not inherit the previous connection's delay."""
+    client = WebSocketClient(MagicMock())
+    emitted: list[WebSocketState] = []
+    client._emit_ws_state = lambda state, next_attempt_s=None: emitted.append(state)  # type: ignore[method-assign]
+    release = asyncio.Event()
+
+    async def wait_for_release(delay: int) -> None:
+        assert delay == 5
+        await release.wait()
+
+    # Control only the client's sleep, leaving the test event loop untouched.
+    with patch.object(ws_client, "asyncio", wraps=asyncio) as clock:
+        clock.sleep = wait_for_release
+        client._set_state(WebSocketState.RECONNECTED)
+        await asyncio.sleep(0)
+        client._set_state(WebSocketState.DISCONNECTED)
+        client._set_state(WebSocketState.RECONNECTED)
+        await asyncio.sleep(0)
+        assert emitted == [WebSocketState.DISCONNECTED]
+
+        survivor = client._reconnect_notification
+        assert survivor is not None
+        release.set()
+        await survivor
+        await asyncio.sleep(0)
+
+    assert emitted == [WebSocketState.DISCONNECTED, WebSocketState.RECONNECTED]
+    assert not client._background_tasks
+    assert client._reconnect_notification is None

@@ -5,10 +5,12 @@ on:
     branches:
       - master
       - main
+      - beta/issue-157-sign-in
   pull_request:
     branches:
       - master
       - main
+      - beta/issue-157-sign-in
 
 permissions:
   contents: read
@@ -28,6 +30,12 @@ jobs:
         run: |
           python -m pip install -r requirements-dev.txt
           python -m pip install beautifulsoup4 mashumaro phonenumbers pyhumps typer click rich
+      - name: Install FFmpeg for native video regression
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
       - name: Run regression tests
         run: python -m pytest tests/ -q
 

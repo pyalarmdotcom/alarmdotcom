@@ -7,6 +7,7 @@ import logging
 from asyncio import Task
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from functools import partial
 from inspect import iscoroutinefunction
@@ -30,6 +31,7 @@ class EventBrokerTopic(Enum):
     RAW_RESOURCE_EVENT = "RESOURCE_EVENT"
     CONNECTION_EVENT = "CONNECTION_EVENT"
     DEVICE_ACTIVITY = "DEVICE_ACTIVITY"
+    CAMERA_DETECTION = "CAMERA_DETECTION"
 
 
 @dataclass(kw_only=True)
@@ -114,15 +116,25 @@ class EventBroker:
                     task.add_done_callback(self._subscriber_done)
                 else:
                     callback(message)
-            except Exception:
-                log.exception("Subscriber %r failed on %s; continuing with the others.", callback, message.topic)
+            except Exception as error:
+                log.error("Event subscriber failed (%s); continuing with the others.", type(error).__name__)
 
 
     def _subscriber_done(self, task: Task) -> None:
         """Retrieve callback failures so one asynchronous subscriber cannot leak errors."""
         self._background_tasks.discard(task)
         if not task.cancelled() and (error := task.exception()) is not None:
-            log.error("Asynchronous event subscriber failed", exc_info=(type(error), error, error.__traceback__))
+            log.error("Asynchronous event subscriber failed (%s).", type(error).__name__)
+
+
+    async def async_stop(self) -> None:
+        """Cancel and drain owned subscribers before account resources close."""
+        current = asyncio.current_task()
+        while pending := [task for task in self._background_tasks if task is not current]:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            self._background_tasks.difference_update(pending)
 
 
 #
@@ -152,3 +164,14 @@ class DeviceActivityMessage(EventBrokerMessage):
     event_type: int
     value: float | None = None
     extra: str = ""
+    event_date_utc: str = ""
+
+
+@dataclass(kw_only=True)
+class CameraDetectionMessage(EventBrokerMessage):
+    """Explicit per-event classification from recorded camera activity."""
+
+    topic: EventBrokerTopic = EventBrokerTopic.CAMERA_DETECTION
+    id: str
+    classification: int
+    occurred_at: datetime

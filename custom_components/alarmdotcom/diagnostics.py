@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .camera_api import CameraInventoryNotProvided, CameraInventoryResponseError
@@ -128,23 +130,35 @@ async def _camera_diagnostics(camera_session: AlarmCameraSession | None) -> dict
         return {"status": "fetch_failed", "error": type(err).__name__}
 
     camera_details = []
-    for camera in cameras:
+    for source_number, camera in enumerate(cameras, start=1):
         camera_id = camera.get("id")
-        detail: dict[str, Any] = {"summary": camera}
+        detail: dict[str, Any] = {"summary": camera, "source_number": source_number}
         if not isinstance(camera_id, str):
             detail["stream_info"] = {"status": "missing_camera_id"}
             camera_details.append(detail)
             continue
         try:
-            detail["stream_info"] = await camera_session.get_stream_info(camera_id)
+            stream = await camera_session.get_stream_info(camera_id)
+            detail["stream_info"] = stream
+            if not stream:
+                failures = getattr(camera_session, "stream_failures", {})
+                detail["stream_status"] = failures.get(camera_id, "no_supported_stream") if isinstance(failures, dict) else "no_supported_stream"
+            elif isinstance(stream, dict):
+                detail["stream_status"] = stream.get("streamType") if stream.get("streamType") in (
+                    "endToEnd", "janus", "mjpeg"
+                ) else "available"
         except Exception as err:
             _LOGGER.debug(
-                "Diagnostics: stream info fetch failed for camera %s: %s", camera_id, err
+                "Diagnostics: stream info fetch failed (%s)", type(err).__name__
             )
-            detail["stream_info"] = {"status": "fetch_failed", "error": str(err)}
+            detail["stream_info"] = {"status": "fetch_failed", "error": type(err).__name__}
         camera_details.append(detail)
 
-    return {"status": "ok", "cameras": camera_details}
+    result: dict[str, Any] = {"status": "ok", "cameras": camera_details}
+    checks = getattr(camera_session, "camera_identity_checks", None)
+    if camera_details and isinstance(checks, int):
+        result["camera_identity_checks"] = checks
+    return result
 
 
 def _connection_health(hub: AlarmHub) -> dict[str, Any]:
@@ -158,10 +172,41 @@ def _connection_health(hub: AlarmHub) -> dict[str, Any]:
         if hub.api.active_system
         else None,
     }
+    counters = (
+        ("websocket_reconnections", hub.websocket_reconnections),
+        ("last_refresh_errors", hub.api.last_refresh_errors),
+        ("reconcile_failures", hub.api.reconcile_failures),
+    )
+    health.update({key: value for key, value in counters if isinstance(value, int)})
+    attempts = getattr(hub.api, "session_repair_attempts", None)
+    if isinstance(attempts, int):
+        health["session_repair_attempts"] = attempts
+    last_attempt = getattr(hub.api, "last_session_repair", None)
+    if isinstance(last_attempt, datetime):
+        health["last_session_repair_attempt"] = last_attempt.isoformat()
+        health["repair_trigger"] = "authentication_rejected"
+    inventory = hub.api.device_catalogs.temperature_inventory()
+    if isinstance(inventory, dict):
+        health["temperature_inventory"] = inventory
+    field_counts = getattr(hub.api.device_catalogs, "environmental_inventory", None)
+    coverage = field_counts() if callable(field_counts) else {}
+    if not isinstance(coverage, dict):
+        coverage = {}
+    for key in (
+        "freeze_sensors",
+        "water_sensors",
+        "thermostats",
+        "remote_temperature_sensors",
+        "commercial_temperature_sensors",
+    ):
+        coverage.setdefault(key, {"count": 0})
+    health["environmental_inventory"] = coverage
     # Raw frames can contain access details and camera storage paths in a
     # query string. Keep only the fields needed to trace event delivery.
     controller = getattr(hub.api, "ws_controller", None)
     if controller is not None:
+        if isinstance(controller.connected, bool):
+            health["websocket_connected"] = controller.connected
         events = []
         for frame in controller.last_events:
             try:
@@ -187,6 +232,13 @@ async def async_get_config_entry_diagnostics(
 
     return async_redact_data(
         {
+            "hub_inventory": {
+                "integration_entries": len(hass.config_entries.async_entries(DOMAIN)),
+                "service_hubs_for_this_entry": sum(
+                    device.entry_type == dr.DeviceEntryType.SERVICE and device.model == "Security System"
+                    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+                ),
+            },
             "config_entry": {
                 "data": dict(entry.data),
                 "options": dict(entry.options),

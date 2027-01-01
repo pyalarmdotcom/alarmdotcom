@@ -2,6 +2,9 @@
 
 
 import logging
+import math
+import time
+from copy import copy
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
@@ -27,6 +30,7 @@ from _pyalarmdotcomajax.websocket.messages import (
 if TYPE_CHECKING:
     from _pyalarmdotcomajax import AlarmBridge
     from _pyalarmdotcomajax.models import AdcResourceT
+    from _pyalarmdotcomajax.models.jsonapi import Resource
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +58,7 @@ class ThermostatController(BaseController[Thermostat]):
             ResourcePropertyChangeType.AmbientTemperature,
             ResourcePropertyChangeType.HeatSetPoint,
             ResourcePropertyChangeType.CoolSetPoint,
+            ResourcePropertyChangeType.UNKNOWN,
         ],
     )
 
@@ -66,6 +71,28 @@ class ThermostatController(BaseController[Thermostat]):
         """Initialize controller."""
 
         super().__init__(bridge, data_provider, target_device_ids)
+        self._recent_temperatures: dict[str, tuple[float, float, float]] = {}
+
+    def _prepare_refresh_resource(self, resource: "Resource", fetch_started: float | None) -> "Resource":
+        """Defer one immediate echo of the pre-event reading, preserving unrelated fields."""
+        recent = self._recent_temperatures.pop(resource.id, None)
+        if recent is None:
+            return resource
+        previous, current, deadline = recent
+        values = resource.attributes
+        forwarded = values.get("forwardingAmbientTemp")
+        if (time.monotonic() > deadline or values.get("ambientTemp") != previous
+                or forwarded not in (None, previous) or values.get("isPaired")):
+            return resource
+
+        # The catalog has no reliable sample timestamp. Accept the next read
+        # even if it confirms a genuine return to the prior temperature.
+        snapshot = copy(resource)
+        snapshot.attributes = {**values, "ambientTemp": current}
+        if forwarded is not None:
+            snapshot.attributes["forwardingAmbientTemp"] = current
+        self._request_reconcile("verify thermostat temperature after conflicting snapshot")
+        return snapshot
 
     async def _inject_attributes(self, resource: Thermostat) -> Thermostat:
         """Inject uses_celsius from the Identity model into Thermostats."""
@@ -78,6 +105,7 @@ class ThermostatController(BaseController[Thermostat]):
     async def set_state(
         self,
         id: Annotated[str, typer.Option(help="The ID of the thermostat.", show_default=False)],
+        *,
         state: Annotated[
             ThermostatState | None,
             typer.Option(
@@ -124,48 +152,58 @@ class ThermostatController(BaseController[Thermostat]):
         """
         Set thermostat attributes.
 
-        Only one attribute can be set at a time, with the exception of --fan-mode and --fan-mode-duration, which must be set together.
+        Mode and setpoints can be sent together. Fan mode/duration form a separate command group, as does schedule mode.
         """
-        # Make sure that multiple attributes are not being set at the same time.
+        # A fan request must include both its mode and duration.
         if (fan_mode is None) != (fan_mode_duration is None):
             raise ValueError("fan_mode and fan_mode_duration must be used together.")
 
-        set_count = sum(
-            value is not None
-            for value in (
-                state,
-                fan_mode,
-                cool_setpoint,
-                heat_setpoint,
-                schedule_mode,
-            )
-        )
-        if set_count == 0:
+        # Mode and temperature targets share one setState command. Fan and
+        # programming-mode changes remain separate command groups.
+        has_targets = heat_setpoint is not None or cool_setpoint is not None
+        groups = sum((state is not None or has_targets, fan_mode is not None, schedule_mode is not None))
+        if groups == 0:
             raise ValueError("At least one attribute must be provided.")
-        if set_count > 1 and not ({cool_setpoint, heat_setpoint} != {None} and state is None and fan_mode is None and schedule_mode is None):
-            raise ValueError("Only one attribute can be set at a time, except heat and cool setpoints may be updated together.")
+        if groups > 1:
+            raise ValueError("Fan and schedule changes cannot be mixed with mode/setpoint changes.")
+
+        for target in (heat_setpoint, cool_setpoint):
+            if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target)):
+                raise ValueError("Thermostat setpoints must be finite numbers.")
+        if heat_setpoint is not None and cool_setpoint is not None and heat_setpoint >= cool_setpoint:
+            raise ValueError("The heating setpoint must be lower than the cooling setpoint.")
 
         msg_body: dict[str, Any] = {}
 
         if state is not None:
             msg_body[ATTR_DESIRED_STATE] = state.value
-        elif fan_mode is not None and fan_mode_duration is not None:
+        if fan_mode is not None and fan_mode_duration is not None:
             if fan_mode != ThermostatFanMode.AUTO and fan_mode_duration not in self._resources[id].supported_fan_durations:
                 raise ValueError("Requested fan duration is not supported by the device.")
             msg_body["desiredFanMode"] = fan_mode.value
             msg_body["desiredFanDuration"] = 0 if fan_mode == ThermostatFanMode.AUTO else fan_mode_duration
-        elif cool_setpoint is not None or heat_setpoint is not None:
+        if cool_setpoint is not None or heat_setpoint is not None:
             if cool_setpoint is not None:
                 msg_body[ATTR_DESIRED_COOL_SETPOINT] = cool_setpoint
             if heat_setpoint is not None:
                 msg_body[ATTR_DESIRED_HEAT_SETPOINT] = heat_setpoint
-        elif schedule_mode is not None:
+        if schedule_mode is not None:
             msg_body[ATTR_DESIRED_SCHEDULE_MODE] = schedule_mode.value
 
         await self._send_command(id, "setState", msg_body)
+        # Read back a successful write even if the provider omits a WebSocket delta.
+        self._request_reconcile("thermostat command")
 
     async def _handle_event(self, adc_resource: "AdcResourceT", message: BaseWSMessage) -> "AdcResourceT":
-        """Handle light-specific WebSocket events."""
+        """Handle thermostat updates without guessing undocumented property units."""
+        if isinstance(message, PropertyChangeWSMessage) and message.subtype == ResourcePropertyChangeType.UNKNOWN:
+            # Some accounts send unmapped property numbers. Read current
+            # catalog values (including humidity) instead of decoding guesses.
+            now = time.monotonic()
+            if now >= getattr(self, "_next_unknown_property_read", 0.0):
+                self._next_unknown_property_read = now + 60
+                self._request_reconcile("unmapped thermostat property")
+            return adc_resource
 
         updated_data: dict[str, Any] = {}
 
@@ -197,6 +235,12 @@ class ThermostatController(BaseController[Thermostat]):
                 uses_remote_reading = attributes.is_paired or (
                     forwarded is not None and forwarded != attributes.ambient_temp
                 )
+                resource_id = getattr(adc_resource, "id", None)
+                if isinstance(resource_id, str):
+                    self._recent_temperatures.pop(resource_id, None)
+                    previous = attributes.ambient_temp
+                    if not uses_remote_reading and previous is not None and previous != adjusted_value:
+                        self._recent_temperatures[resource_id] = (previous, adjusted_value, time.monotonic() + 10)
                 if not uses_remote_reading and forwarded is not None:
                     updated_data["forwardingAmbientTemp"] = adjusted_value
                 self._request_reconcile("thermostat temperature changed")

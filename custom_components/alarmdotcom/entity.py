@@ -66,6 +66,9 @@ def available_fn(hub: AlarmHub, resource_id: str) -> bool:
             not hasattr(resource.attributes, "state")
             or not isinstance(resource.attributes.state, Enum)
             or resource.attributes.state.name != "UNKNOWN"
+            # Freeze zones may have no contact telemetry. Keep independent
+            # diagnostics available and let the binary sensor report unknown.
+            or getattr(resource.attributes, "device_type", None) is pyadc.sensor.SensorSubtype.FREEZE_SENSOR
         )
     )
 
