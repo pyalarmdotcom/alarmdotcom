@@ -14,5 +14,5 @@ pytest == 9.2.0
 pytest-asyncio == 1.5.0
 PyTurboJPEG==2.6.1
 # Match the exact dependency required by pytest-homeassistant 2026.12.4.
-habluetooth==7.2.1
+habluetooth==10.0.1
 pytest-timeout==2.4.0
