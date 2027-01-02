@@ -9,10 +9,10 @@ pathspec >= 1.1.1
 gitpython >= 3.2.1
 # Keep Core and its official pytest helper on the same release.
 homeassistant == 2026.12.4
-pytest-homeassistant == 2026.12.3
+pytest-homeassistant == 2026.12.4
 pytest == 9.2.0
 pytest-asyncio == 1.5.0
 PyTurboJPEG==2.6.1
-# The 2026.12.3 pytest fixture patches habluetooth.util.recover_adapter, removed in 10.
-habluetooth==9.0.0
+# Match the exact dependency required by pytest-homeassistant 2026.12.4.
+habluetooth==7.2.1
 pytest-timeout==2.4.0
