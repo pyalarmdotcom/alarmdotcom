@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 
 from custom_components.alarmdotcom._pyalarmdotcomajax.models.base import BatteryLevel
 from custom_components.alarmdotcom.const import DOMAIN
-from custom_components.alarmdotcom.sensor import AdcBatterySummarySensor, pyadc
+from custom_components.alarmdotcom.sensor import (
+    AdcBatterySummarySensor,
+    battery_classification_native_value_fn,
+    battery_classification_supported_fn,
+    pyadc,
+)
 
 
 def _make_device(name: str, battery_level: BatteryLevel | None) -> MagicMock:
@@ -113,3 +118,25 @@ def test_deleted_device_leaves_the_battery_summary_immediately() -> None:
     assert sensor.native_value == 0
     assert sensor.extra_state_attributes == {"devices": []}
     write_state.assert_called_once_with()
+
+
+def test_panel_battery_status_kept_for_none_classification() -> None:
+    """Keep the panel entity available for explicit NONE and unknown classification."""
+    device = MagicMock(spec=pyadc.partition.Partition)
+    hub = MagicMock()
+    hub.api.managed_devices.get.return_value = device
+    for classification, expected in ((BatteryLevel.NONE, "None"), (None, None)):
+        device.attributes.battery_level_classification = classification
+        assert battery_classification_supported_fn(hub, "panel-1")
+        assert battery_classification_native_value_fn(hub, "panel-1") == expected
+
+
+def test_non_panel_battery_status_omits_absent_classification() -> None:
+    """Do not restore meaningless battery entities on unrelated devices."""
+    device = MagicMock(spec=pyadc.sensor.Sensor)
+    hub = MagicMock()
+    hub.api.managed_devices.get.return_value = device
+    for classification in (BatteryLevel.NONE, None):
+        device.attributes.battery_level_classification = classification
+        assert not battery_classification_supported_fn(hub, "sensor-1")
+        assert battery_classification_native_value_fn(hub, "sensor-1") is None
