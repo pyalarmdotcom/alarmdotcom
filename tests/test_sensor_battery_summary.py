@@ -123,6 +123,7 @@ def test_deleted_device_leaves_the_battery_summary_immediately() -> None:
 def test_panel_battery_status_kept_for_none_classification() -> None:
     """Keep the panel entity available for explicit NONE and unknown classification."""
     device = MagicMock(spec=pyadc.partition.Partition)
+    device.attributes = MagicMock()
     hub = MagicMock()
     hub.api.managed_devices.get.return_value = device
     for classification, expected in ((BatteryLevel.NONE, "None"), (None, None)):
@@ -134,6 +135,7 @@ def test_panel_battery_status_kept_for_none_classification() -> None:
 def test_non_panel_battery_status_omits_absent_classification() -> None:
     """Do not restore meaningless battery entities on unrelated devices."""
     device = MagicMock(spec=pyadc.sensor.Sensor)
+    device.attributes = MagicMock()
     hub = MagicMock()
     hub.api.managed_devices.get.return_value = device
     for classification in (BatteryLevel.NONE, None):
