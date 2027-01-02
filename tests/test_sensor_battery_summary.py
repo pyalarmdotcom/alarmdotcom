@@ -126,7 +126,7 @@ def test_panel_battery_status_kept_for_none_classification() -> None:
     device.attributes = MagicMock()
     hub = MagicMock()
     hub.api.managed_devices.get.return_value = device
-    for classification, expected in ((BatteryLevel.NONE, "None"), (None, None)):
+    for classification, expected in ((pyadc.base.BatteryLevel.NONE, "None"), (None, None)):
         device.attributes.battery_level_classification = classification
         assert battery_classification_supported_fn(hub, "panel-1")
         assert battery_classification_native_value_fn(hub, "panel-1") == expected
@@ -138,7 +138,7 @@ def test_non_panel_battery_status_omits_absent_classification() -> None:
     device.attributes = MagicMock()
     hub = MagicMock()
     hub.api.managed_devices.get.return_value = device
-    for classification in (BatteryLevel.NONE, None):
+    for classification in (pyadc.base.BatteryLevel.NONE, None):
         device.attributes.battery_level_classification = classification
         assert not battery_classification_supported_fn(hub, "sensor-1")
         assert battery_classification_native_value_fn(hub, "sensor-1") is None
